@@ -807,8 +807,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 onChange={e => { const d = parseDigits(e.target.value); patchLocal(item.id, { received_quantity: d ? Number(d) : null }); }}
                 onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
                 onBlur={() => handleReceivedBlur(item)}
-                className={styles.gridInput + " !w-12 shrink-0 text-right " + (item.received_quantity == null ? ""
-                  : item.received_quantity >= item.quantity ? "text-emerald-700 font-medium" : "text-orange-600 font-medium")} />
+                className={"w-12 h-7 shrink-0 px-1.5 text-xs text-right bg-white border border-gray-400 rounded placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-black "
+                  + (item.received_quantity == null ? "text-black"
+                    : item.received_quantity >= item.quantity ? "text-emerald-700 font-medium" : "text-orange-600 font-medium")} />
               <button type="button" onClick={() => handleReceiveAll(item)}
                 title={isFullyReceived(item) ? "다 들어옴 — 누르면 입고 취소" : "주문수량 전부 입고"}
                 className={(isFullyReceived(item) ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap"}>
@@ -819,9 +820,10 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 className={(isNotReceived ? styles.btnSmallOrange : styles.btnSmallGhost) + " whitespace-nowrap"}>
                 미입고
               </button>
-              {!isFullyReceived(item) && (item.received_quantity != null || isNotReceived) && (
-                <span className="text-orange-600 font-medium whitespace-nowrap">
-                  {Math.max(item.quantity - (item.received_quantity ?? 0), 0)}장 남음
+              {/* 일부만 들어온 줄만 — 하나도 안 온 줄은 [미입고] 버튼으로 충분 */}
+              {(item.received_quantity ?? 0) > 0 && !isFullyReceived(item) && (
+                <span className="text-orange-600 font-medium whitespace-nowrap" title="주문수량 중 아직 안 들어온 수량">
+                  {item.quantity - (item.received_quantity ?? 0)}장 덜 옴
                 </span>
               )}
             </div>
