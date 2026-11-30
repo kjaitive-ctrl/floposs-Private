@@ -10,6 +10,7 @@ import { uploadStylingImage, deleteR2Key, imageFromDataTransfer } from "@/lib/st
 // 스타일링 시트 — 줄 = 코디 1벌. 메모 + 6칸(하의/상의·이너/상의·아우터/아우터/소품·가방/신발).
 // 칸마다 후보 샘플 1개: 매장명·상품명·컬러·단가. 칸에서 나오면 자동 저장.
 // [주문서로] → 주문 탭에 "샘플요청" 줄로 등록(수량 1). 입고되면 주문 탭에서 샘플 탭으로 자동 등록. 마이그 242.
+// 촬영 회차(마이그 249): 시트 = 회차 하나. [촬영 마감 · 새 시트] → 지난 목록으로(수정은 계속 가능), 새 빈 시트.
 
 const SLOTS = [
   { key: "bottom", label: "하의" },
@@ -24,6 +25,11 @@ type SlotKey = typeof SLOTS[number]["key"];
 const MINOR_SLOTS = new Set<SlotKey>(["acc", "shoes"]);
 
 type Look = { id: string; memo: string; sort_order: number };
+// 촬영 회차 (마이그 249) — closed_at NULL = 진행 중(매장당 1개). 마감된 회차도 수정 가능.
+type Shoot = { id: string; title: string; shoot_date: string | null; closed_at: string | null };
+const shootLabel = (s: Shoot) => s.closed_at
+  ? `${s.title || "이름 없음"} · 마감`
+  : `${s.title || "다음 촬영"} · 진행 중`;
 type Cell = {
   id: string; look_id: string; slot: SlotKey;
   store_name: string | null; product_name: string | null; color: string | null; unit_price: number | null;
@@ -37,6 +43,8 @@ type CellField = "store_name" | "product_name" | "color" | "unit_price";
 const hasContent = (c?: Cell) => !!(c && (c.store_name?.trim() || c.product_name?.trim()));
 
 export default function StylingSheet({ tenantId }: { tenantId: string }) {
+  const [shoots, setShoots] = useState<Shoot[]>([]);
+  const [shootId, setShootId] = useState<string | null>(null);
   const [looks, setLooks] = useState<Look[]>([]);
   const [cells, setCells] = useState<Record<string, Cell>>({}); // `${look_id}:${slot}`
   const [orders, setOrders] = useState<Record<string, OrderState>>({}); // order_item_id → 상태
@@ -49,9 +57,38 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
   const [dragCell, setDragCell] = useState<Cell | null>(null);      // 끌고 있는 칸
   const [dropKey, setDropKey] = useState<string | null>(null);      // 놓을 자리 표시 `${look}:${slot}`
 
+  // 촬영 회차 목록 — 진행 중 회차가 없으면 DB 가 하나 만듦. pick 이 없으면 진행 중 회차를 엶.
+  const loadShoots = useCallback(async (pick?: string) => {
+    const fetchShoots = () => supabase.from("styling_shoots")
+      .select("id,title,shoot_date,closed_at").eq("tenant_id", tenantId).is("deleted_at", null)
+      .order("created_at", { ascending: false });
+    let { data, error } = await fetchShoots();
+    if (!error && !(data ?? []).some(s => !s.closed_at)) {
+      const r = await supabase.rpc("styling_open_shoot", { p_tenant_id: tenantId });
+      if (r.error) error = r.error;
+      else ({ data, error } = await fetchShoots());
+    }
+    if (error) {
+      const missing = /styling_shoots|styling_open_shoot|schema cache|does not exist/i.test(error.message);
+      setMsg({ text: missing ? "촬영 회차 준비 중 (마이그 249 적용 필요)" : `촬영 목록 불러오기 실패: ${error.message}`, error: true });
+      setLoading(false);
+      return;
+    }
+    const list = (data ?? []) as Shoot[];
+    setShoots(list);
+    setShootId(prev => {
+      const want = pick ?? prev;
+      if (want && list.some(s => s.id === want)) return want;
+      return (list.find(s => !s.closed_at) ?? list[0])?.id ?? null;
+    });
+  }, [tenantId]);
+
+  useEffect(() => { loadShoots(); }, [loadShoots]);
+
   const load = useCallback(async () => {
+    if (!shootId) return;
     const { data: ls, error: e1 } = await supabase.from("styling_looks")
-      .select("id,memo,sort_order").eq("tenant_id", tenantId).is("deleted_at", null).order("sort_order");
+      .select("id,memo,sort_order").eq("shoot_id", shootId).is("deleted_at", null).order("sort_order");
     if (e1) { setMsg({ text: `불러오기 실패: ${e1.message}`, error: true }); setLoading(false); return; }
     const ids = (ls ?? []).map(l => l.id);
     const map: Record<string, Cell> = {};
@@ -72,14 +109,47 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
     setCells(map);
     setOrders(ordMap);
     setLoading(false);
-  }, [tenantId]);
+  }, [shootId]);
 
   useEffect(() => { load(); }, [load]);
 
+  const shoot = shoots.find(s => s.id === shootId) ?? null;
+
+  async function saveShootTitle(title: string) {
+    if (!shoot) return;
+    const t = title.trim();
+    if (!t || t === shoot.title) return;
+    setShoots(prev => prev.map(s => s.id === shoot.id ? { ...s, title: t } : s));
+    const { error } = await supabase.from("styling_shoots")
+      .update({ title: t, updated_at: new Date().toISOString() }).eq("id", shoot.id);
+    if (error) setMsg({ text: `촬영 이름 저장 실패: ${error.message}`, error: true });
+  }
+
+  // [촬영 마감] — 이 회차는 지난 목록으로, 새 빈 시트를 엶. 지난 회차도 고칠 수 있음.
+  async function closeShoot() {
+    if (!shoot || shoot.closed_at) return;
+    if (!confirm("이번 촬영을 마감하고 새 빈 시트를 만들까요?\n지난 시트는 위 목록에서 다시 열어 고칠 수 있어요.")) return;
+    setBusy("close-shoot");
+    const { data, error } = await supabase.rpc("styling_close_shoot", { p_shoot_id: shoot.id });
+    setBusy(null);
+    if (error) { setMsg({ text: `촬영 마감 실패: ${error.message}`, error: true }); return; }
+    setMsg({ text: "촬영 마감 — 새 시트를 열었습니다" });
+    setLoading(true);
+    await loadShoots(data as string);
+  }
+
+  function pickShoot(id: string) {
+    if (id === shootId) return;
+    setMsg(null);
+    setLoading(true);
+    setShootId(id);
+  }
+
   async function addLook() {
+    if (!shootId) return;
     const next = (looks.at(-1)?.sort_order ?? 0) + 10;
     const { data, error } = await supabase.from("styling_looks")
-      .insert({ tenant_id: tenantId, memo: "", sort_order: next }).select("id,memo,sort_order").single();
+      .insert({ tenant_id: tenantId, shoot_id: shootId, memo: "", sort_order: next }).select("id,memo,sort_order").single();
     if (error || !data) { setMsg({ text: `코디 추가 실패: ${error?.message}`, error: true }); return; }
     setLooks(prev => [...prev, data]);
   }
@@ -275,6 +345,32 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
         <h1 className={styles.headerTitle}>스타일링</h1>
         <span className="text-xs text-gray-400">줄 = 코디 1벌 · 칸마다 후보 샘플 (매장명·상품명·컬러·단가) · [주문서로] → 주문 탭 샘플요청 → 입고 시 샘플 탭 등록 · 칸 왼쪽 아래 ⠿ 를 끌어 다른 코디의 같은 칸에 놓으면 서로 바뀜</span>
       </div>
+      {/* 촬영 회차 — 고르기 · 이름 고치기 · [촬영 마감] */}
+      {shoots.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <select value={shootId ?? ""} onChange={e => pickShoot(e.currentTarget.value)}
+            className="h-8 px-2 text-xs border border-gray-300 rounded bg-white text-black">
+            {shoots.map(s => <option key={s.id} value={s.id}>{shootLabel(s)}</option>)}
+          </select>
+          {shoot && (
+            <input key={shoot.id} defaultValue={shoot.title} placeholder="촬영 이름"
+              onBlur={e => saveShootTitle(e.currentTarget.value)}
+              onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+              className="h-8 w-40 px-2 text-xs border border-gray-300 rounded bg-white text-black focus:outline-none focus:border-black" />
+          )}
+          {shoot?.closed_at ? (
+            <span className="text-xs text-gray-500">
+              지난 촬영{shoot.shoot_date ? ` (${shoot.shoot_date.slice(5).replace("-", "/")})` : ""} · 수정 가능
+            </span>
+          ) : shoot && (
+            <button type="button" disabled={busy === "close-shoot"} onClick={closeShoot}
+              title="이번 촬영을 지난 목록으로 보내고 새 빈 시트를 엶"
+              className="h-8 px-3 text-xs border border-black rounded bg-white hover:bg-gray-100 disabled:opacity-40">
+              {busy === "close-shoot" ? "마감 중…" : "촬영 마감 · 새 시트"}
+            </button>
+          )}
+        </div>
+      )}
       {msg && <div className={(msg.error ? styles.msgError : styles.msgOk) + " mb-3"}>{msg.text}</div>}
 
       <div className="overflow-x-auto border-l border-t border-gray-300">
@@ -419,7 +515,7 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
           </tbody>
         </table>
       </div>
-      <button type="button" onClick={addLook} className="mt-2 px-3 py-1 text-xs border border-gray-300 rounded hover:bg-gray-50">+ 코디 추가</button>
+      <button type="button" onClick={addLook} disabled={!shootId} className="mt-2 px-3 py-1 text-xs border border-gray-300 rounded hover:bg-gray-50">+ 코디 추가</button>
 
       {/* 사진 크게 보기 */}
       {preview && (
