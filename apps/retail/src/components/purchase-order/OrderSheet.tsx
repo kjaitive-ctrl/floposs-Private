@@ -826,14 +826,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               <button type="button" onClick={() => toggleHold(item, "not_received")}
                 title={isNotReceived ? "누르면 미입고 표시 해제" : "확인했는데 안 들어옴 — 표시만 (입고 대기에는 원래 계속 보임)"}
                 className={(isNotReceived ? styles.btnSmallOrange : styles.btnSmallGhost) + " whitespace-nowrap"}>
-                미입고
+                {/* 일부만 들어온 줄은 안 들어온 수량을 버튼 안에 */}
+                {(item.received_quantity ?? 0) > 0 && !isFullyReceived(item)
+                  ? `미입고 : ${item.quantity - (item.received_quantity ?? 0)}장`
+                  : "미입고"}
               </button>
-              {/* 일부만 들어온 줄만 — 하나도 안 온 줄은 [미입고] 버튼으로 충분 */}
-              {(item.received_quantity ?? 0) > 0 && !isFullyReceived(item) && (
-                <span className="text-orange-600 font-medium whitespace-nowrap" title="주문수량 중 아직 안 들어온 수량">
-                  {item.quantity - (item.received_quantity ?? 0)}장 덜 옴
-                </span>
-              )}
             </div>
           ) : (
             <span className="block text-gray-300 px-2">-</span>
