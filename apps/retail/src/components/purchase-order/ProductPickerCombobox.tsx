@@ -21,9 +21,11 @@ interface Props {
   onKeyDownNav?: (e: KeyboardEvent<HTMLInputElement>) => void;
   // 큰 글씨 작업 표(주문서)에서 입력칸 모양을 바꿀 때. 주면 목록 글자도 크게.
   inputClassName?: string;
+  // 어느 이름으로 찾고 보여줄지 — 상품명(기본) / 도매상품명. 고르면 둘 다 같은 상품 정보를 채움.
+  field?: "consumer" | "wholesale";
 }
 
-export default function ProductPickerCombobox({ id, products, value, onTextChange, onPick, onBlurCommit, onKeyDownNav, inputClassName }: Props) {
+export default function ProductPickerCombobox({ id, products, value, onTextChange, onPick, onBlurCommit, onKeyDownNav, inputClassName, field = "consumer" }: Props) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -81,7 +83,7 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
         ref={inputRef}
         id={id}
         value={value}
-        placeholder="상품명"
+        placeholder={field === "wholesale" ? "도매상품명" : "상품명"}
         onChange={e => { onTextChange(e.target.value); setActive(0); openDropdown(); }}
         onFocus={openDropdown}
         onBlur={() => setTimeout(() => { setOpen(false); onBlurCommit?.(); }, 150)}
@@ -96,7 +98,12 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
           {hits.map((p, i) => (
             <button key={p.id} type="button" onMouseDown={e => { e.preventDefault(); commit(p); }}
               className={`w-full text-left px-3 ${inputClassName ? "py-2" : "py-1.5"} border-b border-gray-100 ${i === active ? "bg-gray-100" : "hover:bg-gray-50"}`}>
-              <span className="font-medium text-black">{p.consumer_name || p.wholesale_name}</span>
+              <span className="font-medium text-black">
+                {field === "wholesale" ? (p.wholesale_name || p.consumer_name) : (p.consumer_name || p.wholesale_name)}
+              </span>
+              {field === "wholesale" && p.consumer_name && p.wholesale_name && (
+                <span className="text-gray-500 ml-1">· {p.consumer_name}</span>
+              )}
               {p.wholesale_supplier && <span className="text-gray-500 ml-1">({p.wholesale_supplier})</span>}
             </button>
           ))}

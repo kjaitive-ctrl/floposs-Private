@@ -15,6 +15,7 @@ import { formatComma, parseDigits, sanitizeFilename } from "@/lib/format";
 import { supabase } from "@/lib/supabase";
 import { copyOrderImage, renderOrderImage, type OrderImageRow } from "@/lib/orderImage";
 import ProductPickerCombobox from "@/components/purchase-order/ProductPickerCombobox";
+import SuggestInput from "@/components/purchase-order/SuggestInput";
 import ZigzagImportModal from "@/components/purchase-order/ZigzagImportModal";
 import BulkTransferModal from "@/components/purchase-order/BulkTransferModal";
 import { rememberZigzagNo } from "@/lib/zigzagImport";
@@ -436,6 +437,14 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     updateOrderItem(item.id, { quantity: item.quantity ?? 0 });
   }
 
+  // 거래처 칸 후보 — 상품에 적힌 거래처 + 지금까지 주문에 쓴 거래처
+  const supplierOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) if (p.wholesale_supplier?.trim()) set.add(p.wholesale_supplier.trim());
+    for (const i of items) if (i.supplier_name?.trim()) set.add(i.supplier_name.trim());
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "ko"));
+  }, [products, items]);
+
   const stockItems = useMemo(() => items.filter(item => stockOf(item) > 0), [items]);
   const stockTotal = stockItems.reduce((sum, item) => sum + stockOf(item), 0);
 
@@ -553,7 +562,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       (products.find(p => p.id === draft.product_id)?.variants ?? []).map(variantLabel).filter(Boolean)
     ));
     return (
-      <tr className="bg-gray-100 border-b-2 border-gray-300">
+      <tr className="bg-gray-50 border-b border-gray-300">
         <td className={ws.td + " text-center"}>
           <button type="button" disabled={saving} onClick={submitDraft} title="이 줄 등록 (Enter)"
             className={ws.btn + tone.primary + " w-full"}>
@@ -581,15 +590,20 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           )}
         </td>
         <td className={ws.td}>
-          <input value={draft.wholesale_name} placeholder="도매상품명"
-            onChange={e => setDraft(d => ({ ...d, wholesale_name: e.target.value }))}
-            onKeyDown={handleDraftEnter}
-            className={ws.input} />
+          <ProductPickerCombobox
+            field="wholesale"
+            products={products}
+            value={draft.wholesale_name}
+            onTextChange={text => setDraft(d => ({ ...d, wholesale_name: text }))}
+            onPick={handleDraftPick}
+            onKeyDownNav={handleDraftEnter}
+            inputClassName={ws.input}
+          />
         </td>
         <td className={ws.td}>
-          <input value={draft.supplier_name} placeholder="거래처"
-            onChange={e => setDraft(d => ({ ...d, supplier_name: e.target.value }))}
-            onKeyDown={handleDraftEnter}
+          <SuggestInput value={draft.supplier_name} placeholder="거래처" options={supplierOptions}
+            onChange={text => setDraft(d => ({ ...d, supplier_name: text }))}
+            onKeyDownNav={handleDraftEnter}
             className={ws.input} />
         </td>
         <td className={ws.td}>
@@ -710,15 +724,19 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           )}
         </td>
         <td className={ws.td}>
-          <input defaultValue={item.wholesale_name ?? ""} placeholder="도매상품명"
-            onKeyDown={blurOnEnter}
-            onBlur={e => { const v = e.target.value; patchLocal(item.id, { wholesale_name: v }); updateOrderItem(item.id, { wholesale_name: v || null }); }}
-            className={ws.input} />
+          <ProductPickerCombobox
+            field="wholesale"
+            products={products}
+            value={item.wholesale_name ?? ""}
+            onTextChange={text => patchLocal(item.id, { wholesale_name: text })}
+            onPick={product => handlePick(item, product)}
+            onBlurCommit={() => updateOrderItem(item.id, { wholesale_name: item.wholesale_name || null })}
+            inputClassName={ws.input}
+          />
         </td>
         <td className={ws.td}>
-          <input defaultValue={item.supplier_name ?? ""} placeholder="거래처"
-            onKeyDown={blurOnEnter}
-            onBlur={e => { const v = e.target.value; patchLocal(item.id, { supplier_name: v }); updateOrderItem(item.id, { supplier_name: v || null }); }}
+          <SuggestInput value={item.supplier_name ?? ""} placeholder="거래처" options={supplierOptions}
+            onCommit={v => { patchLocal(item.id, { supplier_name: v }); updateOrderItem(item.id, { supplier_name: v || null }); }}
             className={ws.input} />
         </td>
         <td className={ws.td}>
@@ -782,7 +800,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             )}
           </div>
         </td>
-        <td className={ws.td + " border-l-2 border-gray-300"}>
+        <td className={ws.td + " border-l border-gray-200"}>
           {canReceive ? (
             <div className="flex items-center gap-1">
               <input value={item.received_quantity == null ? "" : formatComma(item.received_quantity)} placeholder="-"
@@ -897,22 +915,22 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       ) : (
         // 표 안에서 스크롤 — 머리줄(칸 이름)이 위에 붙어 있도록
         <div className="overflow-auto max-h-[calc(100vh-190px)] border border-gray-300 rounded-lg">
-          {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 상품명·도매상품명만 남는 폭을 나눠 씀 */}
-          <table className={ws.table + " min-w-[1240px]"}>
+          {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 메모만 남는 폭을 씀 */}
+          <table className={ws.table + " min-w-[1300px]"}>
             <colgroup>
-              <col className="w-[88px]" />{/* 관리 */}
-              <col />{/* 상품명 */}
-              <col />{/* 도매상품명 */}
-              <col className="w-[96px]" />{/* 거래처 */}
-              <col className="w-[112px]" />{/* 옵션 */}
-              <col className="w-[52px]" />{/* 수량 */}
-              <col className="w-[76px]" />{/* 단가 */}
-              <col className="w-[80px]" />{/* 소계 */}
-              <col className="w-[56px]" />{/* 결제 */}
-              <col className="w-[76px]" />{/* 보류 */}
-              <col className="w-[208px]" />{/* 입고 */}
-              <col className="w-[120px]" />{/* 출고 */}
-              <col className="w-[120px]" />{/* 메모 */}
+              <col className="w-[76px]" />{/* 관리 */}
+              <col className="w-[150px]" />{/* 상품명 */}
+              <col className="w-[140px]" />{/* 도매상품명 */}
+              <col className="w-[88px]" />{/* 거래처 */}
+              <col className="w-[100px]" />{/* 옵션 */}
+              <col className="w-[48px]" />{/* 수량 */}
+              <col className="w-[72px]" />{/* 단가 */}
+              <col className="w-[76px]" />{/* 소계 */}
+              <col className="w-[52px]" />{/* 결제 */}
+              <col className="w-[64px]" />{/* 보류 */}
+              <col className="w-[188px]" />{/* 입고 */}
+              <col className="w-[108px]" />{/* 출고 */}
+              <col />{/* 메모 — 남는 폭 전부 (넓은 화면에선 1/3 이상) */}
             </colgroup>
             <thead>
               <tr>
@@ -926,7 +944,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 <th className={ws.th + " text-right"}>소계</th>
                 <th className={ws.th + " text-center"}>결제</th>
                 <th className={ws.th + " text-left"}>보류</th>
-                <th className={ws.th + " text-left border-l-2 border-l-gray-300"}>입고</th>
+                <th className={ws.th + " text-left border-l border-l-gray-200"}>입고</th>
                 <th className={ws.th + " text-left"}>출고</th>
                 <th className={ws.th + " text-left"}>메모</th>
               </tr>
@@ -935,7 +953,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               {renderDraftRow()}
               {waitingByDate.length > 0 && (
                 <tr>
-                  <td colSpan={13} className={ws.groupRow + " bg-sky-50 border-t-2 border-sky-200"}>
+                  <td colSpan={13} className={ws.groupRow + " bg-sky-50 border-t border-sky-200"}>
                     <span className={ws.groupTitle}>입고 대기</span>
                     <span className={ws.sub + " ml-2"}>이전 날짜 주문 중 아직 다 안 들어온 것 {waitingCount}줄</span>
                   </td>
@@ -966,7 +984,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               {carriedItems.length > 0 && (
                 <>
                   <tr>
-                    <td colSpan={13} className={ws.groupRow + " bg-amber-50 border-t-2 border-amber-200"}>
+                    <td colSpan={13} className={ws.groupRow + " bg-amber-50 border-t border-amber-200"}>
                       <span className={ws.groupTitle}>보류</span>
                       <span className={ws.sub + " ml-2"}>이전 날짜에서 넘어온, 아직 주문 안 한 줄</span>
                     </td>
@@ -979,7 +997,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={supplier}>
                     <tr>
-                      <td colSpan={13} className={ws.groupRow + " bg-gray-50 border-t-2 border-gray-300"}>
+                      <td colSpan={13} className={ws.groupRow + " bg-gray-50 border-t border-gray-200"}>
                         <div className="flex items-center gap-3">
                           <span className={ws.groupTitle}>{supplier}</span>
                           <span className={ws.sub + " tabular-nums"}>{rows.length}줄</span>

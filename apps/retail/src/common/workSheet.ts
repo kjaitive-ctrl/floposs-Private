@@ -11,36 +11,36 @@
 export const ws = {
   // 표
   table: "w-full table-fixed text-[13px] border-collapse",
-  th: "sticky top-0 z-10 bg-gray-100 px-1.5 py-2 text-[13px] font-semibold text-black whitespace-nowrap border-b border-gray-300",
-  tr: "border-b border-gray-200 hover:bg-gray-50",
+  th: "sticky top-0 z-10 bg-gray-50 px-1.5 py-2 text-[13px] font-medium text-gray-700 whitespace-nowrap border-b border-gray-200",
+  tr: "border-b border-gray-100 hover:bg-gray-50/70",
   td: "px-1 py-1 align-middle",
-  num: "text-right tabular-nums font-semibold text-sm",
+  num: "text-right tabular-nums font-medium text-sm text-black",
   sub: "text-xs text-gray-600",
   empty: "text-gray-400",
   // 묶음 머리줄 (거래처 / 입고 대기 / 보류)
   groupRow: "px-2 pt-3 pb-1",
-  groupTitle: "text-sm font-bold text-black",
+  groupTitle: "text-sm font-semibold text-black",
 
   // 입력칸
-  input: "w-full h-8 px-1.5 text-[13px] text-black bg-white border border-gray-300 rounded placeholder:text-gray-400 focus:outline-none focus:border-black focus:ring-1 focus:ring-black",
-  inputNum: "w-full h-8 px-1.5 text-sm font-semibold tabular-nums text-right text-black bg-white border border-gray-300 rounded placeholder:text-gray-400 focus:outline-none focus:border-black focus:ring-1 focus:ring-black",
+  input: "w-full h-8 px-1.5 text-[13px] text-black bg-white border border-gray-200 hover:border-gray-400 rounded placeholder:text-gray-400 focus:outline-none focus:border-black focus:ring-1 focus:ring-black",
+  inputNum: "w-full h-8 px-1.5 text-sm font-medium tabular-nums text-right text-black bg-white border border-gray-200 hover:border-gray-400 rounded placeholder:text-gray-400 focus:outline-none focus:border-black focus:ring-1 focus:ring-black",
 
   // 버튼 — 줄 안 (32px)
   btn: "inline-flex items-center justify-center h-8 px-2 text-[13px] font-medium rounded border whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed",
   // 위쪽 바 (36px)
   btnBar: "inline-flex items-center justify-center h-9 px-3 text-sm font-medium rounded border whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed",
   // 정사각 아이콘 버튼 (복사·삭제)
-  btnIcon: "inline-flex items-center justify-center w-8 h-8 rounded border border-gray-300 bg-white text-lg leading-none text-gray-700",
+  btnIcon: "inline-flex items-center justify-center w-7 h-7 rounded border border-gray-200 bg-white text-base leading-none text-gray-500",
 } as const;
 
 // 버튼 색 — ws.btn / ws.btnBar 뒤에 붙여 씀
 export const tone = {
-  normal: " border-gray-400 bg-white text-black hover:bg-gray-100",
+  normal: " border-gray-300 bg-white text-gray-900 hover:border-gray-500 hover:bg-gray-50",
   primary: " border-black bg-black text-white hover:bg-gray-800",
-  off: " border-gray-300 bg-white text-gray-600 hover:bg-gray-50 hover:text-black",
+  off: " border-gray-200 bg-white text-gray-600 hover:border-gray-400 hover:text-black",
   done: " border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
   short: " border-orange-500 bg-orange-50 text-orange-800 hover:bg-orange-100",
-  hold: " border-amber-500 bg-amber-100 text-amber-900 hover:bg-amber-200",
+  hold: " border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100",
   proxy: " border-blue-500 bg-blue-50 text-blue-800 hover:bg-blue-100",
   sponsor: " border-violet-500 bg-violet-50 text-violet-800 hover:bg-violet-100",
   danger: " border-red-500 bg-white text-red-700 hover:bg-red-50",
