@@ -429,6 +429,14 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     if (ok) await registerSampleIfReceived({ ...item, received_quantity: received }, received);
   }
 
+  // 일부 출고된 줄의 [남은 N장 출고] — 보유로 남은 것만 추가 출고.
+  async function handleShipRest(item: OrderItem) {
+    const rest = stockOf(item);
+    if (rest <= 0) return;
+    const ok = await saveStatus(item, { shipped_quantity: (item.shipped_quantity ?? 0) + rest, shipped_at: new Date().toISOString() });
+    if (ok) setDraftMsg({ text: `출고: ${item.product_name || item.wholesale_name || "(이름 없음)"} 남은 ${rest}장` });
+  }
+
   // 보유재고 목록의 [전부 출고] — 남은 것 모두.
   async function handleShipAll() {
     const targets = items.filter(item => stockOf(item) > 0);
@@ -833,11 +841,27 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className="px-1 py-1 whitespace-nowrap">
           {canReceive ? (
-            <button type="button" onClick={() => handleShipNow(item)}
-              title={isShippedOut(item) ? `${item.shipped_at ? formatShortDate(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
-              className={(isShippedOut(item) ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap"}>
-              {isShippedOut(item) ? "출고됨" : "즉시출고"}
-            </button>
+            (item.shipped_quantity ?? 0) > 0 && stockOf(item) > 0 ? (
+              // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
+              <div className="flex items-center gap-1">
+                <span className="text-xs whitespace-nowrap" title={item.shipped_at ? `마지막 출고 ${formatShortDate(item.shipped_at)}` : undefined}>
+                  <span className="text-emerald-700 font-medium">{item.shipped_quantity} 출고</span>
+                  <span className="text-gray-400"> · </span>
+                  <span className="text-orange-600 font-medium">{stockOf(item)} 대기</span>
+                </span>
+                <button type="button" onClick={() => handleShipRest(item)}
+                  title="보유로 남은 수량을 전부 출고"
+                  className={styles.btnSmall + " bg-white whitespace-nowrap"}>
+                  남은 {stockOf(item)}장 출고
+                </button>
+              </div>
+            ) : (
+              <button type="button" onClick={() => handleShipNow(item)}
+                title={isShippedOut(item) ? `${item.shipped_at ? formatShortDate(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
+                className={(isShippedOut(item) ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap"}>
+                {isShippedOut(item) ? "출고됨" : "즉시출고"}
+              </button>
+            )
           ) : (
             <span className="text-gray-300">-</span>
           )}
