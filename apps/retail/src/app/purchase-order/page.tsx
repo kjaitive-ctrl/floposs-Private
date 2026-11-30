@@ -10,7 +10,7 @@ export default function PurchaseOrderPage() {
   const { tenant } = useTenant();
 
   return (
-    <main className={styles.mainWide}>
+    <main className={styles.mainFull}>
       {!tenant?.id ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (

@@ -8,6 +8,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
+import { ws } from "@/common/workSheet";
 import { parseDigits } from "@/lib/format";
 import { type OrderItem, loadOrderItems, shipItems, cancelShipment } from "@/lib/purchaseOrder";
 import {
@@ -20,8 +21,8 @@ type Tab = "ship" | "claim" | "history";
 interface ShipDraft { qty?: number; kind?: "sale" | "sponsor"; recipient?: string; memo?: string }
 interface ClaimDraft { qty?: number; memo?: string }
 
-const TH = "px-2 py-2 font-medium text-black whitespace-nowrap";
-const CELL_INPUT = "w-full h-7 px-1.5 text-xs text-black bg-white border border-gray-400 rounded placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-black";
+const TH = ws.th;
+const CELL_INPUT = ws.input;
 
 function kstDate(value: string) {
   return new Date(value).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
@@ -168,7 +169,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
         </div>
         {tab !== "history" && (
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="상품명·도매상품명·옵션·거래처 검색"
-            className="w-80 h-9 px-3 text-sm text-black bg-white border border-gray-400 rounded-lg placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-black" />
+            className="w-80 h-9 px-3 text-sm text-black bg-white border border-gray-400 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-black" />
         )}
         <Link href="/purchase-order" className="ml-auto text-sm text-gray-600 hover:text-black">← 주문서</Link>
       </div>
@@ -177,21 +178,21 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
       )}
 
       {loading ? (
-        <div className="text-sm text-gray-400">불러오는 중…</div>
+        <div className="text-sm text-gray-500">불러오는 중…</div>
       ) : tab === "ship" ? (
         <section className="space-y-2">
-          <div className="flex items-center gap-3 text-xs text-gray-600">
+          <div className="flex items-center gap-3 text-sm text-gray-700">
             <span>같은 상품·옵션은 한 줄로 합쳐 보여주고, 여러 날 주문분은 오래된 것부터 나갑니다. 장수를 비우면 보유 전부.</span>
             <label className="ml-auto flex items-center gap-1 text-black">
               <input type="checkbox" checked={showEmpty} onChange={e => setShowEmpty(e.target.checked)} /> 보유 0 도 보기
             </label>
           </div>
           <div className="overflow-x-auto border border-gray-200 rounded-lg">
-            <table className="w-full min-w-[1400px] table-fixed text-xs border-collapse">
+            <table className="w-full min-w-[1400px] table-fixed text-[15px] border-collapse">
               <colgroup>
                 <col /><col className="w-[150px]" /><col className="w-[140px]" />
-                <col className="w-[56px]" /><col className="w-[56px]" /><col className="w-[64px]" />
-                <col className="w-[84px]" /><col className="w-[132px]" /><col className="w-[170px]" /><col className="w-[200px]" /><col className="w-[84px]" />
+                <col className="w-[72px]" /><col className="w-[72px]" /><col className="w-[80px]" />
+                <col className="w-[104px]" /><col className="w-[170px]" /><col className="w-[170px]" /><col className="w-[200px]" /><col className="w-[104px]" />
               </colgroup>
               <thead className="bg-gray-50">
                 <tr>
@@ -210,7 +211,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
               </thead>
               <tbody>
                 {shipRows.length === 0 && (
-                  <tr><td colSpan={11} className="px-3 py-6 text-center text-gray-400">{search ? "검색 결과가 없습니다" : "보유 중인 물건이 없습니다"}</td></tr>
+                  <tr><td colSpan={11} className="px-3 py-6 text-center text-gray-500">{search ? "검색 결과가 없습니다" : "보유 중인 물건이 없습니다"}</td></tr>
                 )}
                 {shipRows.map(g => {
                   const d = shipDrafts[g.key] ?? {};
@@ -219,7 +220,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                   return (
                     <tr key={g.key} className="border-t border-gray-100 hover:bg-gray-50/60">
                       <td className="px-2 py-1.5 text-black truncate" title={g.wholesaleName ? `도매: ${g.wholesaleName}` : undefined}>{g.name}</td>
-                      <td className="px-2 py-1.5 text-black truncate">{g.option || <span className="text-gray-400">-</span>}</td>
+                      <td className="px-2 py-1.5 text-black truncate">{g.option || <span className="text-gray-500">-</span>}</td>
                       <td className="px-2 py-1.5 text-gray-600 truncate">{g.suppliers.join(", ")}</td>
                       <td className="px-2 py-1.5 text-right text-gray-600 tabular-nums">{g.received + g.returned}</td>
                       <td className="px-2 py-1.5 text-right text-gray-600 tabular-nums">{g.shipped}</td>
@@ -236,7 +237,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                         <div className="flex rounded border border-gray-300 overflow-hidden w-fit">
                           {(["sale", "sponsor"] as const).map(k => (
                             <button key={k} type="button" disabled={g.stock <= 0} onClick={() => setD({ kind: k })}
-                              className={"px-2.5 h-7 text-xs border-r border-gray-300 last:border-r-0 disabled:opacity-40 "
+                              className={"px-3 h-9 text-sm border-r border-gray-300 last:border-r-0 disabled:opacity-40 "
                                 + (kind === k ? (k === "sponsor" ? "bg-violet-600 text-white" : "bg-black text-white") : "bg-white text-black")}>
                               {k === "sale" ? "판매" : "협찬"}
                             </button>
@@ -256,7 +257,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                       <td className="px-2 py-1 text-right">
                         <button type="button" disabled={busy || g.stock <= 0} onClick={() => handleShip(g)}
                           className={(kind === "sponsor" ? "bg-violet-600 hover:bg-violet-700" : "bg-black hover:bg-gray-800")
-                            + " h-7 px-3 text-xs font-medium text-white rounded disabled:opacity-30 disabled:cursor-not-allowed"}>
+                            + " h-9 px-3 text-sm font-medium text-white rounded disabled:opacity-30 disabled:cursor-not-allowed"}>
                           출고
                         </button>
                       </td>
@@ -272,10 +273,10 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
           <section className="space-y-2">
             <h2 className="text-sm font-bold text-black">접수 — 출고된 상품에서 찾기 {!search.trim() && <span className="font-normal text-gray-500">(최근 출고 30개, 위에서 검색)</span>}</h2>
             <div className="overflow-x-auto border border-gray-200 rounded-lg">
-              <table className="w-full min-w-[1200px] table-fixed text-xs border-collapse">
+              <table className="w-full min-w-[1200px] table-fixed text-[15px] border-collapse">
                 <colgroup>
-                  <col /><col className="w-[150px]" /><col className="w-[140px]" /><col className="w-[56px]" /><col className="w-[72px]" />
-                  <col className="w-[84px]" /><col className="w-[220px]" /><col className="w-[180px]" />
+                  <col /><col className="w-[150px]" /><col className="w-[140px]" /><col className="w-[72px]" /><col className="w-[96px]" />
+                  <col className="w-[104px]" /><col className="w-[220px]" /><col className="w-[180px]" />
                 </colgroup>
                 <thead className="bg-gray-50">
                   <tr>
@@ -291,7 +292,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                 </thead>
                 <tbody>
                   {claimRows.length === 0 && (
-                    <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">{search ? "검색 결과가 없습니다" : "출고된 상품이 없습니다"}</td></tr>
+                    <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-500">{search ? "검색 결과가 없습니다" : "출고된 상품이 없습니다"}</td></tr>
                   )}
                   {claimRows.map(g => {
                     const d = claimDrafts[g.key] ?? {};
@@ -299,7 +300,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                     return (
                       <tr key={g.key} className="border-t border-gray-100 hover:bg-gray-50/60">
                         <td className="px-2 py-1.5 text-black truncate">{g.name}</td>
-                        <td className="px-2 py-1.5 text-black truncate">{g.option || <span className="text-gray-400">-</span>}</td>
+                        <td className="px-2 py-1.5 text-black truncate">{g.option || <span className="text-gray-500">-</span>}</td>
                         <td className="px-2 py-1.5 text-gray-600 truncate">{g.suppliers.join(", ")}</td>
                         <td className="px-2 py-1.5 text-right text-gray-600 tabular-nums">{g.shipped}</td>
                         <td className="px-2 py-1.5 text-right text-black font-medium tabular-nums">{g.claimable}</td>
@@ -316,9 +317,9 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                         <td className="px-2 py-1">
                           <div className="flex justify-end gap-1">
                             <button type="button" disabled={busy} onClick={() => handleClaim(g, "return")}
-                              className="h-7 px-3 text-xs font-medium rounded border border-red-600 text-red-600 bg-white hover:bg-red-50 disabled:opacity-30">반품 접수</button>
+                              className="h-9 px-3 text-sm font-medium rounded border border-red-600 text-red-600 bg-white hover:bg-red-50 disabled:opacity-30">반품 접수</button>
                             <button type="button" disabled={busy} onClick={() => handleClaim(g, "exchange")}
-                              className="h-7 px-3 text-xs font-medium rounded border border-blue-600 text-blue-600 bg-white hover:bg-blue-50 disabled:opacity-30">교환 접수</button>
+                              className="h-9 px-3 text-sm font-medium rounded border border-blue-600 text-blue-600 bg-white hover:bg-blue-50 disabled:opacity-30">교환 접수</button>
                           </div>
                         </td>
                       </tr>
@@ -334,9 +335,9 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
             actions={c => (
               <>
                 <button type="button" disabled={busy} onClick={() => claimAction(c, "collect")}
-                  className="h-7 px-3 text-xs font-medium rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-30">수거완료</button>
+                  className="h-9 px-3 text-sm font-medium rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-30">수거완료</button>
                 <button type="button" disabled={busy} onClick={() => claimAction(c, "cancel")}
-                  className="h-7 px-2 text-xs rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">접수 취소</button>
+                  className="h-9 px-3 text-sm rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">접수 취소</button>
               </>
             )} />
 
@@ -344,7 +345,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
             empty="최근 수거완료가 없습니다"
             actions={c => (
               <button type="button" disabled={busy} onClick={() => claimAction(c, "uncollect")}
-                className="h-7 px-2 text-xs rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">되돌리기</button>
+                className="h-9 px-3 text-sm rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">되돌리기</button>
             )} />
         </div>
       ) : (
@@ -366,16 +367,16 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
             {sponsorByRecipient.length > 0 && (
               <span className="flex flex-wrap gap-1">
                 {sponsorByRecipient.map(([name, qty]) => (
-                  <span key={name} className="px-2 py-0.5 text-xs rounded-full bg-violet-50 text-violet-700 border border-violet-200">{name} {qty}장</span>
+                  <span key={name} className="px-2.5 py-1 text-sm rounded-full bg-violet-50 text-violet-700 border border-violet-200">{name} {qty}장</span>
                 ))}
               </span>
             )}
           </div>
           <div className="overflow-x-auto border border-gray-200 rounded-lg">
-            <table className="w-full min-w-[1200px] table-fixed text-xs border-collapse">
+            <table className="w-full min-w-[1200px] table-fixed text-[15px] border-collapse">
               <colgroup>
-                <col className="w-[72px]" /><col /><col className="w-[150px]" /><col className="w-[140px]" /><col className="w-[56px]" />
-                <col className="w-[64px]" /><col className="w-[150px]" /><col className="w-[220px]" /><col className="w-[84px]" />
+                <col className="w-[96px]" /><col /><col className="w-[150px]" /><col className="w-[140px]" /><col className="w-[72px]" />
+                <col className="w-[80px]" /><col className="w-[150px]" /><col className="w-[220px]" /><col className="w-[104px]" />
               </colgroup>
               <thead className="bg-gray-50">
                 <tr>
@@ -392,13 +393,13 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
               </thead>
               <tbody>
                 {historyRows.length === 0 && (
-                  <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">이 달 출고 기록이 없습니다</td></tr>
+                  <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-500">이 달 출고 기록이 없습니다</td></tr>
                 )}
                 {historyRows.map(s => {
                   const item = itemById.get(s.item_id);
                   const cancelled = !!s.cancelled_at;
                   return (
-                    <tr key={s.id} className={"border-t border-gray-100 " + (cancelled ? "text-gray-400 line-through" : "text-black")}>
+                    <tr key={s.id} className={"border-t border-gray-100 " + (cancelled ? "text-gray-500 line-through" : "text-black")}>
                       <td className="px-2 py-1.5 tabular-nums">{shortDate(s.shipped_at)}</td>
                       <td className="px-2 py-1.5 truncate">{itemName(item)}</td>
                       <td className="px-2 py-1.5 truncate">{item?.variant_label || "-"}</td>
@@ -413,9 +414,9 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                       <td className="px-2 py-1.5 truncate text-gray-600" title={s.memo ?? undefined}>{s.memo ?? ""}</td>
                       <td className="px-2 py-1 text-right no-underline">
                         {cancelled
-                          ? <span className="text-gray-400 no-underline">취소됨</span>
+                          ? <span className="text-gray-500 no-underline">취소됨</span>
                           : <button type="button" disabled={busy} onClick={() => handleCancelShipment(s)}
-                              className="h-7 px-2 text-xs rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">출고 취소</button>}
+                              className="h-9 px-3 text-sm rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">출고 취소</button>}
                       </td>
                     </tr>
                   );
@@ -437,9 +438,9 @@ function ClaimTable({ title, rows, itemById, actions, empty, muted }: {
     <section className="space-y-2">
       <h2 className="text-sm font-bold text-black">{title}</h2>
       <div className="overflow-x-auto border border-gray-200 rounded-lg">
-        <table className="w-full min-w-[1000px] table-fixed text-xs border-collapse">
+        <table className="w-full min-w-[1000px] table-fixed text-[15px] border-collapse">
           <colgroup>
-            <col className="w-[72px]" /><col /><col className="w-[150px]" /><col className="w-[64px]" /><col className="w-[56px]" />
+            <col className="w-[96px]" /><col /><col className="w-[150px]" /><col className="w-[80px]" /><col className="w-[72px]" />
             <col className="w-[240px]" /><col className="w-[180px]" />
           </colgroup>
           <thead className="bg-gray-50">
@@ -455,7 +456,7 @@ function ClaimTable({ title, rows, itemById, actions, empty, muted }: {
           </thead>
           <tbody>
             {rows.length === 0 && (
-              <tr><td colSpan={7} className="px-3 py-4 text-center text-gray-400">{empty}</td></tr>
+              <tr><td colSpan={7} className="px-3 py-4 text-center text-gray-500">{empty}</td></tr>
             )}
             {rows.map(c => {
               const item = itemById.get(c.item_id);

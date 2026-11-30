@@ -10,6 +10,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
+import { ws, tone, badge } from "@/common/workSheet";
 import { formatComma, parseDigits, sanitizeFilename } from "@/lib/format";
 import { supabase } from "@/lib/supabase";
 import { copyOrderImage, renderOrderImage, type OrderImageRow } from "@/lib/orderImage";
@@ -66,6 +67,11 @@ function formatDateLabel(date: string) {
   return new Date(`${date}T00:00:00+09:00`).toLocaleDateString("ko-KR", {
     timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short",
   });
+}
+
+// 칸에서 Enter = 저장(blur). 한글 조합 중 Enter 는 무시.
+function blurOnEnter(e: KeyboardEvent<HTMLInputElement>) {
+  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur();
 }
 
 function focusCell(id: string) {
@@ -555,14 +561,14 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       (products.find(p => p.id === draft.product_id)?.variants ?? []).map(variantLabel).filter(Boolean)
     ));
     return (
-      <tr className="bg-amber-50">
-        <td className="px-1 py-1 text-center">
+      <tr className="bg-gray-100 border-b-2 border-gray-300">
+        <td className={ws.td + " text-center"}>
           <button type="button" disabled={saving} onClick={submitDraft} title="이 줄 등록 (Enter)"
-            className={styles.btnSmall + " whitespace-nowrap bg-white disabled:opacity-30 disabled:cursor-not-allowed"}>
+            className={ws.btn + tone.primary + " w-full"}>
             {saving ? "저장 중" : "등록"}
           </button>
         </td>
-        <td className="px-1 py-1 min-w-[140px]">
+        <td className={ws.td}>
           <ProductPickerCombobox
             id="po-draft-name"
             products={products}
@@ -570,9 +576,10 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             onTextChange={handleDraftNameChange}
             onPick={handleDraftPick}
             onKeyDownNav={handleDraftEnter}
+            inputClassName={ws.input}
           />
           {draftStock && (
-            <div className="px-1 pt-0.5 text-[11px] font-medium text-emerald-700" title={`보유: ${draftStock.detail}`}>
+            <div className="px-1 pt-1 text-sm font-semibold text-emerald-800" title={`보유: ${draftStock.detail}`}>
               {draftStock.selected === null
                 ? `보유 ${draftStock.total}장 (${draftStock.detail})`
                 : draftStock.selected > 0
@@ -581,24 +588,24 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             </div>
           )}
         </td>
-        <td className="px-1 py-1 min-w-[140px]">
+        <td className={ws.td}>
           <input value={draft.wholesale_name} placeholder="도매상품명"
             onChange={e => setDraft(d => ({ ...d, wholesale_name: e.target.value }))}
             onKeyDown={handleDraftEnter}
-            className={styles.gridInput} />
+            className={ws.input} />
         </td>
-        <td className="px-1 py-1 min-w-[100px]">
+        <td className={ws.td}>
           <input value={draft.supplier_name} placeholder="거래처"
             onChange={e => setDraft(d => ({ ...d, supplier_name: e.target.value }))}
             onKeyDown={handleDraftEnter}
-            className={styles.gridInput} />
+            className={ws.input} />
         </td>
-        <td className="px-1 py-1 min-w-[100px]">
+        <td className={ws.td}>
           {options.length > 0 ? (
             <select id="po-draft-option" value={draft.variant_label}
               onChange={e => setDraft(d => ({ ...d, variant_label: e.target.value }))}
               onKeyDown={handleDraftSelectEnter}
-              className={styles.gridInput}>
+              className={ws.input}>
               <option value="">선택</option>
               {options.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
@@ -606,24 +613,24 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             <input id="po-draft-option" value={draft.variant_label} placeholder="옵션"
               onChange={e => setDraft(d => ({ ...d, variant_label: e.target.value }))}
               onKeyDown={handleDraftEnter}
-              className={styles.gridInput} />
+              className={ws.input} />
           )}
         </td>
-        <td className="px-1 py-1 w-24 min-w-[72px]">
-          <input id="po-draft-quantity" value={formatComma(draft.quantity)} placeholder="0"
+        <td className={ws.td}>
+          <input id="po-draft-quantity" value={formatComma(draft.quantity)} placeholder="0" inputMode="numeric"
             onFocus={e => e.target.select()}
             onChange={e => setDraft(d => ({ ...d, quantity: Number(parseDigits(e.target.value) || "0") }))}
             onKeyDown={handleDraftEnter}
-            className={styles.gridInput + " text-right"} />
+            className={ws.inputNum} />
         </td>
-        <td className="px-1 py-1 w-24">
-          <input value={formatComma(draft.unit_price)} placeholder="0"
+        <td className={ws.td}>
+          <input value={formatComma(draft.unit_price)} placeholder="0" inputMode="numeric"
             onChange={e => setDraft(d => ({ ...d, unit_price: Number(parseDigits(e.target.value) || "0") }))}
             onKeyDown={handleDraftEnter}
-            className={styles.gridInput + " text-right"} />
+            className={ws.inputNum} />
         </td>
-        <td className="px-2 py-1 w-24 text-right text-black font-medium">{formatComma(draft.unit_price * draft.quantity)}</td>
-        <td colSpan={5} />
+        <td className={ws.td + " px-2 " + ws.num}>{formatComma(draft.unit_price * draft.quantity)}</td>
+        <td colSpan={5} className={ws.td + " " + ws.sub}>Enter 또는 [등록] → 오늘 날짜로 등록</td>
       </tr>
     );
   }
@@ -639,6 +646,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const isNotReceived = !!item.held_at && item.held_reason === "not_received";
     // 보류(아직 주문 안 함) 줄은 입고를 적을 일이 없음.
     const canReceive = item.quantity > 0 && !isHold;
+    const received = item.received_quantity ?? 0;
+    const fully = isFullyReceived(item);
+    const stock = stockOf(item);
 
     return (
       <tr key={item.id}
@@ -656,32 +666,34 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           if (dragId && section && dropAt?.id === item.id) handleReorder(section, dragId, item.id, dropAt.after);
           setDragId(null); setDropAt(null);
         }}
-        className={styles.tr + (item.held_at ? " bg-orange-50" : "")
+        className={ws.tr + (isHold ? " bg-amber-50" : isNotReceived ? " bg-orange-50/60" : "")
           + (dragId === item.id ? " opacity-40" : "")
           + (dropAt?.id === item.id && dragId !== item.id
             ? (dropAt.after ? " shadow-[inset_0_-2px_0_0_#000]" : " shadow-[inset_0_2px_0_0_#000]") : "")}>
-        <td className="px-1 py-1 text-center whitespace-nowrap">
-          {section && section.length > 1 && (
-            <span draggable title="끌어서 순서 바꾸기 (같은 거래처 안에서)"
-              onDragStart={e => {
-                e.stopPropagation(); // 시트 전체의 끌기 막기(글자 끌기 방지)보다 먼저 처리
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("application/x-po-row", item.id);
-                const tr = e.currentTarget.closest("tr");
-                if (tr) e.dataTransfer.setDragImage(tr, 10, 10);
-                setDragId(item.id);
-              }}
-              onDragEnd={() => { setDragId(null); setDropAt(null); }}
-              className="text-gray-300 hover:text-black mr-1 cursor-grab active:cursor-grabbing select-none">⠿</span>
-          )}
-          <button type="button" onClick={() => handleCopy(item)} aria-label="이 줄 복사"
-            className="inline-flex items-center justify-center w-8 h-8 mr-1 rounded border border-gray-300 bg-white text-lg leading-none text-gray-600 hover:border-black hover:text-black"
-            title="이 줄 복사 (옵션만 바꿔서 새로 주문)">⧉</button>
-          <button type="button" onClick={() => handleDelete(item)} aria-label="이 줄 삭제"
-            className="inline-flex items-center justify-center w-8 h-8 rounded border border-gray-300 bg-white text-xl leading-none text-gray-600 hover:border-red-600 hover:text-red-600"
-            title="이 행 삭제">×</button>
+        <td className={ws.td + " whitespace-nowrap"}>
+          <div className="flex items-center gap-1">
+            {section && section.length > 1 ? (
+              <span draggable title="끌어서 순서 바꾸기 (같은 거래처 안에서)"
+                onDragStart={e => {
+                  e.stopPropagation(); // 시트 전체의 끌기 막기(글자 끌기 방지)보다 먼저 처리
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("application/x-po-row", item.id);
+                  const tr = e.currentTarget.closest("tr");
+                  if (tr) e.dataTransfer.setDragImage(tr, 10, 10);
+                  setDragId(item.id);
+                }}
+                onDragEnd={() => { setDragId(null); setDropAt(null); }}
+                className="w-4 text-lg text-gray-400 hover:text-black cursor-grab active:cursor-grabbing select-none">⠿</span>
+            ) : <span className="w-4" />}
+            <button type="button" onClick={() => handleCopy(item)} aria-label="이 줄 복사"
+              className={ws.btnIcon + " hover:border-black hover:text-black"}
+              title="이 줄 복사 (옵션만 바꿔서 새로 주문)">⧉</button>
+            <button type="button" onClick={() => handleDelete(item)} aria-label="이 줄 삭제"
+              className={ws.btnIcon + " text-2xl hover:border-red-600 hover:text-red-600"}
+              title="이 행 삭제">×</button>
+          </div>
         </td>
-        <td className="px-1 py-1 min-w-[140px]">
+        <td className={ws.td}>
           <ProductPickerCombobox
             id={`po-${item.id}-name`}
             products={products}
@@ -689,151 +701,158 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             onTextChange={text => patchLocal(item.id, { product_name: text })}
             onPick={product => handlePick(item, product)}
             onBlurCommit={() => updateOrderItem(item.id, { product_name: item.product_name })}
+            inputClassName={ws.input}
           />
-          {item.is_sample_request && (
-            <span className={"inline-block mt-0.5 px-1.5 py-px text-[10px] font-medium rounded "
-              + (item.sample_product_id ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600")}
-              title={item.sample_product_id ? "입고되어 샘플 탭에 등록됨" : "스타일링에서 온 샘플요청 — 입고하면 샘플 탭에 자동 등록"}>
-              {item.sample_product_id ? "샘플 등록됨" : "샘플요청"}
-            </span>
+          {(item.is_sample_request || createdDate !== selectedDate) && (
+            <div className="flex items-center gap-1.5 pt-1">
+              {item.is_sample_request && (
+                <span className={badge.base + (item.sample_product_id ? badge.done : badge.warn)}
+                  title={item.sample_product_id ? "입고되어 샘플 탭에 등록됨" : "스타일링에서 온 샘플요청 — 입고하면 샘플 탭에 자동 등록"}>
+                  {item.sample_product_id ? "샘플 등록됨" : "샘플요청"}
+                </span>
+              )}
+              {createdDate !== selectedDate && (
+                <span className={ws.sub}>{formatShortDate(item.created_at)} 주문</span>
+              )}
+            </div>
           )}
         </td>
-        <td className="px-1 py-1 min-w-[140px]">
+        <td className={ws.td}>
           <input defaultValue={item.wholesale_name ?? ""} placeholder="도매상품명"
+            onKeyDown={blurOnEnter}
             onBlur={e => { const v = e.target.value; patchLocal(item.id, { wholesale_name: v }); updateOrderItem(item.id, { wholesale_name: v || null }); }}
-            className={styles.gridInput} />
+            className={ws.input} />
         </td>
-        <td className="px-1 py-1 min-w-[100px]">
+        <td className={ws.td}>
           <input defaultValue={item.supplier_name ?? ""} placeholder="거래처"
+            onKeyDown={blurOnEnter}
             onBlur={e => { const v = e.target.value; patchLocal(item.id, { supplier_name: v }); updateOrderItem(item.id, { supplier_name: v || null }); }}
-            className={styles.gridInput} />
+            className={ws.input} />
         </td>
-        <td className="px-1 py-1 min-w-[100px]">
+        <td className={ws.td}>
           {options.length > 0 ? (
             <select id={`po-${item.id}-option`} value={item.variant_label ?? ""}
               onChange={e => { const v = e.target.value; patchLocal(item.id, { variant_label: v }); updateOrderItem(item.id, { variant_label: v || null }); }}
-              className={styles.gridInput}>
+              className={ws.input}>
               <option value="">선택</option>
               {options.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
           ) : (
             <input id={`po-${item.id}-option`} defaultValue={item.variant_label ?? ""} placeholder="옵션"
+              onKeyDown={blurOnEnter}
               onBlur={e => { const v = e.target.value; patchLocal(item.id, { variant_label: v }); updateOrderItem(item.id, { variant_label: v || null }); }}
-              className={styles.gridInput} />
+              className={ws.input} />
           )}
         </td>
-        <td className="px-1 py-1 w-24 min-w-[72px]">
-          <input value={formatComma(item.quantity ?? "")} placeholder="0"
+        <td className={ws.td}>
+          <input value={formatComma(item.quantity ?? "")} placeholder="0" inputMode="numeric"
             onFocus={e => e.target.select()}
             onChange={e => patchLocal(item.id, { quantity: Number(parseDigits(e.target.value) || "0") })}
+            onKeyDown={blurOnEnter}
             onBlur={() => handleQuantityBlur(item)}
-            className={styles.gridInput + " text-right"} />
+            className={ws.inputNum} />
         </td>
-        <td className="px-1 py-1 w-24">
-          <input value={formatComma(item.unit_price ?? "")} placeholder="0"
+        <td className={ws.td}>
+          <input value={formatComma(item.unit_price ?? "")} placeholder="0" inputMode="numeric"
             onChange={e => patchLocal(item.id, { unit_price: Number(parseDigits(e.target.value) || "0") })}
+            onKeyDown={blurOnEnter}
             onBlur={() => updateOrderItem(item.id, { unit_price: item.unit_price ?? 0 })}
-            className={styles.gridInput + " text-right"} />
+            className={ws.inputNum} />
         </td>
-        <td className="px-2 py-1 w-24 text-right text-black font-medium">{formatComma(subtotal)}</td>
-        <td className="px-1 py-1 text-center whitespace-nowrap">
+        <td className={ws.td + " px-2 " + ws.num}>{formatComma(subtotal)}</td>
+        <td className={ws.td + " text-center"}>
           {item.payment_method ? (
             <>
               <button type="button" onClick={() => togglePayment(item)}
                 title="결제 — 이체(기본) ↔ 대납(사입삼촌 예치금에서 대신 결제, 부가세 없음)"
-                className={item.payment_method === "cash" ? styles.btnSmallOrange : styles.btnSmallGhost}>
+                className={ws.btn + (item.payment_method === "cash" ? tone.proxy : tone.off) + " w-full px-1"}>
                 {item.payment_method === "cash" ? "대납" : "이체"}
               </button>
               {item.payment_method === "cash" && subtotal > 30000 && (
-                <div className="text-[10px] text-red-600" title="3만원 넘는 대납은 적격증빙이 없으면 가산세 대상일 수 있습니다">증빙 확인</div>
+                <div className={badge.base + badge.warn + " mt-1"} title="3만원 넘는 대납은 적격증빙이 없으면 가산세 대상일 수 있습니다">증빙 확인</div>
               )}
             </>
           ) : (
-            <span className="text-gray-300" title="결제방식 칸 준비 중 (마이그 243 적용 필요)">-</span>
+            <span className={ws.empty} title="결제방식 칸 준비 중 (마이그 243 적용 필요)">-</span>
           )}
         </td>
-        <td className="px-1 py-1 whitespace-nowrap">
-          <div className="flex items-center gap-1">
+        <td className={ws.td}>
+          <div className="flex flex-col items-stretch gap-1">
             <button type="button" onClick={() => toggleHold(item, null)}
               title={isHold ? "누르면 보류 해제" : "아직 주문 안 함 — 해제할 때까지 다음 날짜에도 계속 보입니다"}
-              className={isHold ? styles.btnSmallOrange : styles.btnSmallGhost}>
-              보류
+              className={ws.btn + (isHold ? tone.hold : tone.off)}>
+              {isHold ? "보류 중" : "보류"}
             </button>
-            {createdDate !== selectedDate && (
-              <span className="text-gray-500">{formatShortDate(item.created_at)} 주문</span>
-            )}
             {item.held_at && createdDate < selectedDate && (
               <button type="button" onClick={() => handleMoveToToday(item)}
                 title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
-                className={styles.btnSmall + " whitespace-nowrap bg-white"}>오늘 주문으로</button>
+                className={ws.btn + tone.normal}>오늘 주문으로</button>
             )}
           </div>
         </td>
-        <td className="px-1 py-1 border-l border-gray-200 whitespace-nowrap">
+        <td className={ws.td + " border-l-2 border-gray-300"}>
           {canReceive ? (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               <input value={item.received_quantity == null ? "" : formatComma(item.received_quantity)} placeholder="-"
-                aria-label="입고수량"
+                inputMode="numeric" aria-label="입고수량"
                 title="지금까지 들어온 총수량 — 일부만 왔으면 그 숫자만 적으세요 (남은 수량은 입고 대기로 계속 보임)"
                 onFocus={e => e.target.select()}
                 onChange={e => { const d = parseDigits(e.target.value); patchLocal(item.id, { received_quantity: d ? Number(d) : null }); }}
-                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+                onKeyDown={blurOnEnter}
                 onBlur={() => handleReceivedBlur(item)}
-                className={"w-12 h-7 shrink-0 px-1.5 text-xs text-right bg-white border border-gray-400 rounded placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-black "
-                  + (item.received_quantity == null ? "text-black"
-                    : item.received_quantity >= item.quantity ? "text-emerald-700 font-medium" : "text-orange-600 font-medium")} />
+                className={ws.inputNum.replace("w-full", "w-14 shrink-0").replace("text-black", item.received_quantity == null ? "text-black" : fully ? "text-emerald-700" : "text-orange-700")} />
               <button type="button" onClick={() => handleReceiveAll(item)}
-                title={isFullyReceived(item) ? "다 들어옴 — 누르면 입고 취소" : "주문수량 전부 입고"}
-                className={(isFullyReceived(item) ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap"}>
-                {isFullyReceived(item) ? "입고완료" : "전체입고"}
+                title={fully ? "다 들어옴 — 누르면 입고 취소" : "주문수량 전부 입고"}
+                className={ws.btn + (fully ? tone.done : tone.normal)}>
+                {fully ? "✓ 입고완료" : "전체입고"}
               </button>
-              <button type="button" onClick={() => toggleHold(item, "not_received")}
-                title={isNotReceived ? "누르면 미입고 표시 해제" : "확인했는데 안 들어옴 — 표시만 (입고 대기에는 원래 계속 보임)"}
-                className={(isNotReceived ? styles.btnSmallOrange : styles.btnSmallGhost) + " whitespace-nowrap"}>
-                {/* 일부만 들어온 줄은 안 들어온 수량을 버튼 안에 */}
-                {(item.received_quantity ?? 0) > 0 && !isFullyReceived(item)
-                  ? `미입고 : ${item.quantity - (item.received_quantity ?? 0)}장`
-                  : "미입고"}
-              </button>
+              {!fully && (
+                <button type="button" onClick={() => toggleHold(item, "not_received")}
+                  title={isNotReceived ? "누르면 미입고 표시 해제" : "확인했는데 안 들어옴 — 표시만 (입고 대기에는 원래 계속 보임)"}
+                  className={ws.btn + (isNotReceived ? tone.short : tone.off)}>
+                  {/* 일부만 들어온 줄은 안 들어온 수량을 버튼 안에 */}
+                  {received > 0 ? `미입고 ${item.quantity - received}장` : "미입고"}
+                </button>
+              )}
             </div>
           ) : (
-            <span className="block text-gray-300 px-2">-</span>
+            <span className={"block px-2 " + ws.empty}>-</span>
           )}
         </td>
-        <td className="px-1 py-1 whitespace-nowrap">
+        <td className={ws.td}>
           {item.is_sample_request ? (
-            <span className="text-gray-400" title="샘플은 빌린 물건이라 출고·재고가 아닙니다 — 반납은 샘플 탭">샘플</span>
+            <span className={ws.sub} title="샘플은 빌린 물건이라 출고·재고가 아닙니다 — 반납은 샘플 탭">샘플 (출고 없음)</span>
           ) : canReceive ? (
-            (item.shipped_quantity ?? 0) > 0 && stockOf(item) > 0 ? (
+            (item.shipped_quantity ?? 0) > 0 && stock > 0 ? (
               // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
-              <div className="flex items-center gap-1">
-                <span className="text-xs whitespace-nowrap" title={item.shipped_at ? `마지막 출고 ${formatShortDate(item.shipped_at)}` : undefined}>
-                  <span className="text-emerald-700 font-medium">{item.shipped_quantity} 출고</span>
-                  <span className="text-gray-400"> · </span>
-                  <span className="text-orange-600 font-medium">{stockOf(item)} 대기</span>
+              <div className="flex flex-col items-start gap-1">
+                <span className="text-sm font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${formatShortDate(item.shipped_at)}` : undefined}>
+                  <span className="text-emerald-800">{item.shipped_quantity} 출고</span>
+                  <span className="text-gray-500"> · </span>
+                  <span className="text-orange-700">{stock} 남음</span>
                 </span>
                 <button type="button" onClick={() => handleShipRest(item)}
                   title="보유로 남은 수량을 전부 출고"
-                  className={styles.btnSmall + " bg-white whitespace-nowrap"}>
-                  남은 {stockOf(item)}장 출고
+                  className={ws.btn + tone.normal}>
+                  남은 {stock}장 출고
                 </button>
               </div>
             ) : (
               <button type="button" onClick={() => handleShipNow(item)}
                 title={isShippedOut(item) ? `${item.shipped_at ? formatShortDate(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
-                className={(isShippedOut(item) ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap"}>
-                {isShippedOut(item) ? "출고됨" : "즉시출고"}
+                className={ws.btn + (isShippedOut(item) ? tone.done : tone.normal)}>
+                {isShippedOut(item) ? "✓ 출고됨" : "즉시출고"}
               </button>
             )
           ) : (
-            <span className="text-gray-300">-</span>
+            <span className={"px-2 " + ws.empty}>-</span>
           )}
         </td>
-        <td className="px-1 py-1 min-w-[160px]">
+        <td className={ws.td}>
           <input defaultValue={item.memo ?? ""} placeholder="메모" title={item.memo ?? undefined}
-            onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+            onKeyDown={blurOnEnter}
             onBlur={e => { const v = e.target.value.trim(); if (v !== (item.memo ?? "")) saveStatus(item, { memo: v || null }); }}
-            className={styles.gridInput} />
+            className={ws.input} />
         </td>
       </tr>
     );
@@ -842,80 +861,91 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   // 칸 글자를 끌면 브라우저가 옆 칸(단가 등)에 옮겨 넣음 — 이 시트에선 끌어다 놓기 자체를 막음.
   return (
     <div className={styles.cardSm} onDragStart={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
-      <div className="flex items-center gap-2 mb-2">
-        <button type="button" disabled={!prevDate} onClick={() => prevDate && setSelectedDate(prevDate)}
-          title="이전 주문 날짜" className={styles.btnSmall + " bg-white disabled:opacity-30 disabled:cursor-not-allowed"}>◀</button>
-        <span className="text-sm font-bold text-black whitespace-nowrap">{formatDateLabel(selectedDate)}</span>
-        <button type="button" disabled={!nextDate} onClick={() => nextDate && setSelectedDate(nextDate)}
-          title="다음 주문 날짜" className={styles.btnSmall + " bg-white disabled:opacity-30 disabled:cursor-not-allowed"}>▶</button>
-        {selectedDate !== today && (
-          <button type="button" onClick={() => setSelectedDate(today)} className={styles.btnSmallGhost}>오늘</button>
-        )}
-        <span className="text-xs text-gray-500">
-          {dayItems.length}행{waitingCount > 0 && ` · 입고 대기 ${waitingCount}줄`}{carriedItems.length > 0 && ` · 넘어온 보류 ${carriedItems.length}줄`}
-        </span>
-        <Link href="/shipping"
-          title="들어온 물건 출고·협찬, 고객 반품·교환은 출고·반품 화면에서"
-          className={styles.btnSmall + " bg-white whitespace-nowrap"}>
-          출고·반품 (보유 {stockTotal}장) →
-        </Link>
-        <button type="button" onClick={() => setZigzagOpen(true)}
-          title="지그재그 배송준비중 주문 엑셀을 올리면 상품을 찾아 오늘 주문서로 만듭니다 (못 찾은 건 거래처: 미분류)"
-          className={styles.btnSmall + " bg-white whitespace-nowrap"}>
-          지그재그 엑셀
-        </button>
-        <button type="button" onClick={() => setTransferOpen(true)}
-          title="입고·즉시출고된 이체 주문을 거래처별로 합쳐 국민은행 대량이체 엑셀을 만듭니다"
-          className={styles.btnSmall + " bg-white whitespace-nowrap"}>
-          대량이체 엑셀
-        </button>
-        {statusErr && <span role="alert" className="text-xs text-red-600">{statusErr}</span>}
-        {draftMsg && <span role="status" className={"text-xs " + (draftMsg.error ? "text-red-600" : "text-emerald-700")}>{draftMsg.text}</span>}
+      {/* 위쪽 바 — 날짜 / 숫자 요약 / 다른 화면·엑셀 */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-1.5">
+          <button type="button" disabled={!prevDate} onClick={() => prevDate && setSelectedDate(prevDate)}
+            title="이전 주문 날짜" aria-label="이전 주문 날짜" className={ws.btnBar + tone.normal + " w-10 px-0"}>◀</button>
+          <span className="min-w-[150px] text-center text-lg font-bold text-black whitespace-nowrap">{formatDateLabel(selectedDate)}</span>
+          <button type="button" disabled={!nextDate} onClick={() => nextDate && setSelectedDate(nextDate)}
+            title="다음 주문 날짜" aria-label="다음 주문 날짜" className={ws.btnBar + tone.normal + " w-10 px-0"}>▶</button>
+          <button type="button" disabled={selectedDate === today} onClick={() => setSelectedDate(today)}
+            className={ws.btnBar + tone.off}>오늘</button>
+        </div>
+        <div className="flex items-center gap-2 text-[15px] text-gray-700">
+          <span>이 날 <b className="text-black tabular-nums">{dayItems.length}</b>줄</span>
+          {waitingCount > 0 && <span className={badge.base + badge.short + " text-sm"}>입고 대기 {waitingCount}줄</span>}
+          {carriedItems.length > 0 && <span className={badge.base + badge.hold + " text-sm"}>넘어온 보류 {carriedItems.length}줄</span>}
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <Link href="/shipping"
+            title="들어온 물건 출고·협찬, 고객 반품·교환은 출고·반품 화면에서"
+            className={ws.btnBar + tone.normal}>
+            출고·반품 (보유 {stockTotal}장) →
+          </Link>
+          <button type="button" onClick={() => setZigzagOpen(true)}
+            title="지그재그 배송준비중 주문 엑셀을 올리면 상품을 찾아 오늘 주문서로 만듭니다 (못 찾은 건 거래처: 미분류)"
+            className={ws.btnBar + tone.normal}>
+            지그재그 엑셀
+          </button>
+          <button type="button" onClick={() => setTransferOpen(true)}
+            title="입고·즉시출고된 이체 주문을 거래처별로 합쳐 국민은행 대량이체 엑셀을 만듭니다"
+            className={ws.btnBar + tone.normal}>
+            대량이체 엑셀
+          </button>
+        </div>
+      </div>
+      {/* 알림 줄 — 높이를 미리 잡아 둬서 글이 떠도 표가 밀리지 않음 */}
+      <div className="min-h-[28px] py-1 text-[15px]">
+        {statusErr && <span role="alert" className="mr-3 font-medium text-red-700">{statusErr}</span>}
+        {draftMsg && <span role="status" className={draftMsg.error ? "font-medium text-red-700" : "text-emerald-800"}>{draftMsg.text}</span>}
       </div>
       {loading ? (
-        <div className="text-xs text-gray-400">불러오는 중…</div>
+        <div className={ws.sub}>불러오는 중…</div>
       ) : (
-        <div className="overflow-x-auto border border-gray-200 rounded-lg mb-3">
-          {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 상품명·도매상품명·메모만 남는 폭을 나눠 씀 */}
-          <table className="w-full min-w-[1700px] table-fixed text-xs border-collapse">
+        // 표 안에서 스크롤 — 머리줄(칸 이름)이 위에 붙어 있도록
+        <div className="overflow-auto max-h-[calc(100vh-190px)] border border-gray-300 rounded-lg">
+          {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 상품명·도매상품명만 남는 폭을 나눠 씀 */}
+          <table className={ws.table + " min-w-[1850px]"}>
             <colgroup>
-              <col className="w-[96px]" />{/* 관리 */}
+              <col className="w-[112px]" />{/* 관리 */}
               <col />{/* 상품명 */}
               <col />{/* 도매상품명 */}
-              <col className="w-[110px]" />{/* 거래처 */}
-              <col className="w-[130px]" />{/* 옵션 */}
-              <col className="w-[64px]" />{/* 수량 */}
-              <col className="w-[88px]" />{/* 단가 */}
-              <col className="w-[96px]" />{/* 소계 */}
-              <col className="w-[72px]" />{/* 결제 */}
-              <col className="w-[170px]" />{/* 보류 */}
-              <col className="w-[250px]" />{/* 입고 */}
-              <col className="w-[200px]" />{/* 출고 */}
-              <col />{/* 메모 */}
+              <col className="w-[120px]" />{/* 거래처 */}
+              <col className="w-[140px]" />{/* 옵션 */}
+              <col className="w-[72px]" />{/* 수량 */}
+              <col className="w-[100px]" />{/* 단가 */}
+              <col className="w-[108px]" />{/* 소계 */}
+              <col className="w-[76px]" />{/* 결제 */}
+              <col className="w-[112px]" />{/* 보류 */}
+              <col className="w-[276px]" />{/* 입고 */}
+              <col className="w-[168px]" />{/* 출고 */}
+              <col className="w-[180px]" />{/* 메모 */}
             </colgroup>
             <thead>
-              <tr className="bg-gray-50 text-black">
-                <th className="px-2 py-2 font-medium text-center">관리</th>
-                <th className="px-2 py-2 font-medium text-left">상품명</th>
-                <th className="px-2 py-2 font-medium text-left">도매상품명</th>
-                <th className="px-2 py-2 font-medium text-left">거래처</th>
-                <th className="px-2 py-2 font-medium text-left">옵션</th>
-                <th className="px-2 py-2 font-medium text-right">수량</th>
-                <th className="px-2 py-2 font-medium text-right">단가</th>
-                <th className="px-2 py-2 font-medium text-right">소계</th>
-                <th className="px-2 py-2 font-medium text-center">결제</th>
-                <th className="px-2 py-2 font-medium text-left">보류</th>
-                <th className="px-2 py-2 font-medium text-left border-l border-gray-200">입고</th>
-                <th className="px-2 py-2 font-medium text-left">출고</th>
-                <th className="px-2 py-2 font-medium text-left">메모</th>
+              <tr>
+                <th className={ws.th + " text-center"}>관리</th>
+                <th className={ws.th + " text-left"}>상품명</th>
+                <th className={ws.th + " text-left"}>도매상품명</th>
+                <th className={ws.th + " text-left"}>거래처</th>
+                <th className={ws.th + " text-left"}>옵션</th>
+                <th className={ws.th + " text-right"}>수량</th>
+                <th className={ws.th + " text-right"}>단가</th>
+                <th className={ws.th + " text-right"}>소계</th>
+                <th className={ws.th + " text-center"}>결제</th>
+                <th className={ws.th + " text-left"}>보류</th>
+                <th className={ws.th + " text-left border-l-2 border-l-gray-300"}>입고</th>
+                <th className={ws.th + " text-left"}>출고</th>
+                <th className={ws.th + " text-left"}>메모</th>
               </tr>
             </thead>
             <tbody>
               {renderDraftRow()}
               {waitingByDate.length > 0 && (
                 <tr>
-                  <td colSpan={13} className="px-2 pt-3 pb-1 bg-sky-50">
-                    <span className="text-sm font-bold text-black">입고 대기: 이전 날짜 주문 중 아직 다 안 들어온 것 {waitingCount}줄</span>
+                  <td colSpan={13} className={ws.groupRow + " bg-sky-50 border-t-2 border-sky-200"}>
+                    <span className={ws.groupTitle}>입고 대기</span>
+                    <span className={ws.sub + " ml-2"}>이전 날짜 주문 중 아직 다 안 들어온 것 {waitingCount}줄</span>
                   </td>
                 </tr>
               )}
@@ -924,15 +954,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={`wait-${date}`}>
                     <tr>
-                      <td colSpan={13} className="px-2 py-1 bg-sky-50/50 border-t border-sky-100">
+                      <td colSpan={13} className="px-2 py-1.5 bg-sky-50/50 border-t border-sky-100">
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => setWaitOpen(prev => ({ ...prev, [date]: !open }))}
-                            className="text-xs font-medium text-black hover:underline">
-                            {open ? "▼" : "▶"} {formatDateLabel(date)} 주문 {rows.length}줄
+                            aria-expanded={open}
+                            className={ws.btn + tone.off + " min-w-[200px] justify-start"}>
+                            {open ? "▼" : "▶"}&nbsp; {formatDateLabel(date)} 주문 <b className="ml-1 tabular-nums">{rows.length}</b>줄
                           </button>
                           <button type="button" onClick={() => handleReceiveDate(date, rows)}
                             title="이 날짜 주문 중 남은 줄을 주문수량대로 전부 입고"
-                            className={styles.btnSmall + " bg-white whitespace-nowrap"}>이 날짜 전부 입고</button>
+                            className={ws.btn + tone.normal}>이 날짜 전부 입고</button>
                         </div>
                       </td>
                     </tr>
@@ -943,8 +974,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               {carriedItems.length > 0 && (
                 <>
                   <tr>
-                    <td colSpan={13} className="px-2 pt-3 pb-1 bg-orange-50">
-                      <span className="text-sm font-bold text-black">보류: 이전 날짜에서 넘어온 (아직 주문 안 한) 줄</span>
+                    <td colSpan={13} className={ws.groupRow + " bg-amber-50 border-t-2 border-amber-200"}>
+                      <span className={ws.groupTitle}>보류</span>
+                      <span className={ws.sub + " ml-2"}>이전 날짜에서 넘어온, 아직 주문 안 한 줄</span>
                     </td>
                   </tr>
                   {carriedItems.map(renderRow)}
@@ -955,17 +987,18 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={supplier}>
                     <tr>
-                      <td colSpan={13} className="px-2 pt-3 pb-1 bg-gray-50">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-black">거래처: {supplier}</span>
+                      <td colSpan={13} className={ws.groupRow + " bg-gray-50 border-t-2 border-gray-300"}>
+                        <div className="flex items-center gap-3">
+                          <span className={ws.groupTitle}>{supplier}</span>
+                          <span className={ws.sub + " tabular-nums"}>{rows.length}줄</span>
                           <button type="button" disabled={copyable === 0}
                             onClick={() => handleCopyImage(supplier, rows)}
                             title={copyable === 0 ? "복사할 줄이 없습니다 (수량 없음 또는 보류·미입고)" : "수량이 있는 줄만 이미지로 복사 (단가·메모 제외, 보류·미입고 줄 제외)"}
-                            className={styles.btnSmall + " whitespace-nowrap bg-white disabled:opacity-30 disabled:cursor-not-allowed"}>
+                            className={ws.btn + tone.normal}>
                             이미지 복사
                           </button>
                           {copyStatus?.supplier === supplier && (
-                            <span role="status" className={"text-xs " + (copyStatus.error ? "text-red-600" : "text-emerald-700")}>{copyStatus.text}</span>
+                            <span role="status" className={"text-sm " + (copyStatus.error ? "font-medium text-red-700" : "text-emerald-800")}>{copyStatus.text}</span>
                           )}
                         </div>
                       </td>
@@ -978,7 +1011,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           </table>
         </div>
       )}
-      <div className="text-xs text-gray-400">맨 위 줄에 입력하고 Enter 또는 [등록]을 누르면 오늘 날짜로 등록됩니다.</div>
       {transferOpen && (
         <BulkTransferModal tenantId={tenantId} items={items} initialDate={selectedDate} orderDate={kstDate}
           senderName={storeName || companyName} onClose={() => setTransferOpen(false)} />

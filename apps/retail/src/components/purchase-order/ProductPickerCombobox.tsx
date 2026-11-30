@@ -18,9 +18,11 @@ interface Props {
   onPick: (product: OrderProduct) => void;
   onBlurCommit?: () => void;  // 매칭 안 되는 자유텍스트도 blur 시 저장하고 싶을 때
   onKeyDownNav?: (e: KeyboardEvent<HTMLInputElement>) => void;
+  // 큰 글씨 작업 표(주문서)에서 입력칸 모양을 바꿀 때. 주면 목록 글자도 크게.
+  inputClassName?: string;
 }
 
-export default function ProductPickerCombobox({ id, products, value, onTextChange, onPick, onBlurCommit, onKeyDownNav }: Props) {
+export default function ProductPickerCombobox({ id, products, value, onTextChange, onPick, onBlurCommit, onKeyDownNav, inputClassName }: Props) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -83,18 +85,18 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
         onFocus={openDropdown}
         onBlur={() => setTimeout(() => { setOpen(false); onBlurCommit?.(); }, 150)}
         onKeyDown={handleKey}
-        className={styles.gridInput}
+        className={inputClassName ?? styles.gridInput}
       />
       {open && rect && hits.length > 0 && createPortal(
         <div
           style={{ position: "fixed", top: rect.top, left: rect.left, width: rect.width }}
-          className="z-50 bg-white border border-gray-300 rounded-lg shadow-lg max-h-56 overflow-auto text-xs"
+          className={"z-50 bg-white border border-gray-300 rounded-lg shadow-lg max-h-72 overflow-auto " + (inputClassName ? "text-[15px]" : "text-xs")}
         >
           {hits.map((p, i) => (
             <button key={p.id} type="button" onMouseDown={e => { e.preventDefault(); commit(p); }}
-              className={`w-full text-left px-3 py-1.5 border-b border-gray-100 ${i === active ? "bg-gray-100" : "hover:bg-gray-50"}`}>
+              className={`w-full text-left px-3 ${inputClassName ? "py-2" : "py-1.5"} border-b border-gray-100 ${i === active ? "bg-gray-100" : "hover:bg-gray-50"}`}>
               <span className="font-medium text-black">{p.consumer_name || p.wholesale_name}</span>
-              {p.wholesale_supplier && <span className="text-gray-400 ml-1">({p.wholesale_supplier})</span>}
+              {p.wholesale_supplier && <span className="text-gray-500 ml-1">({p.wholesale_supplier})</span>}
             </button>
           ))}
         </div>,
