@@ -91,7 +91,7 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
       {open && rect && hits.length > 0 && createPortal(
         <div
           style={{ position: "fixed", top: rect.top, left: rect.left, width: rect.width }}
-          className={"z-50 bg-white border border-gray-300 rounded-lg shadow-lg max-h-72 overflow-auto " + (inputClassName ? "text-[15px]" : "text-xs")}
+          className={"z-50 bg-white border border-gray-300 rounded-lg shadow-lg max-h-72 overflow-auto " + (inputClassName ? "text-[13px]" : "text-xs")}
         >
           {hits.map((p, i) => (
             <button key={p.id} type="button" onMouseDown={e => { e.preventDefault(); commit(p); }}

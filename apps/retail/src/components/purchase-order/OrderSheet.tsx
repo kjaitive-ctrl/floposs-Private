@@ -663,7 +663,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           + (dropAt?.id === item.id && dragId !== item.id
             ? (dropAt.after ? " shadow-[inset_0_-2px_0_0_#000]" : " shadow-[inset_0_2px_0_0_#000]") : "")}>
         <td className={ws.td + " whitespace-nowrap"}>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             {section && section.length > 1 ? (
               <span draggable title="끌어서 순서 바꾸기 (같은 거래처 안에서)"
                 onDragStart={e => {
@@ -675,8 +675,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                   setDragId(item.id);
                 }}
                 onDragEnd={() => { setDragId(null); setDropAt(null); }}
-                className="w-4 text-lg text-gray-400 hover:text-black cursor-grab active:cursor-grabbing select-none">⠿</span>
-            ) : <span className="w-4" />}
+                className="w-3 text-base text-gray-400 hover:text-black cursor-grab active:cursor-grabbing select-none">⠿</span>
+            ) : <span className="w-3" />}
             <button type="button" onClick={() => handleCopy(item)} aria-label="이 줄 복사"
               className={ws.btnIcon + " hover:border-black hover:text-black"}
               title="이 줄 복사 (옵션만 바꿔서 새로 주문)">⧉</button>
@@ -757,7 +757,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             <>
               <button type="button" onClick={() => togglePayment(item)}
                 title="결제 — 이체(기본) ↔ 대납(사입삼촌 예치금에서 대신 결제, 부가세 없음)"
-                className={ws.btn + (item.payment_method === "cash" ? tone.proxy : tone.off) + " w-full px-1"}>
+                className={ws.btn + (item.payment_method === "cash" ? tone.proxy : tone.off) + " w-full px-0"}>
                 {item.payment_method === "cash" ? "대납" : "이체"}
               </button>
               {item.payment_method === "cash" && subtotal > 30000 && (
@@ -773,18 +773,18 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             <button type="button" onClick={() => toggleHold(item, null)}
               title={isHold ? "누르면 보류 해제" : "아직 주문 안 함 — 해제할 때까지 다음 날짜에도 계속 보입니다"}
               className={ws.btn + (isHold ? tone.hold : tone.off)}>
-              {isHold ? "보류 중" : "보류"}
+              {isHold ? "보류중" : "보류"}
             </button>
             {item.held_at && createdDate < selectedDate && (
               <button type="button" onClick={() => handleMoveToToday(item)}
                 title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
-                className={ws.btn + tone.normal}>오늘 주문으로</button>
+                className={ws.btn + tone.normal}>오늘로</button>
             )}
           </div>
         </td>
         <td className={ws.td + " border-l-2 border-gray-300"}>
           {canReceive ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <input value={item.received_quantity == null ? "" : formatComma(item.received_quantity)} placeholder="-"
                 inputMode="numeric" aria-label="입고수량"
                 title="지금까지 들어온 총수량 — 일부만 왔으면 그 숫자만 적으세요 (남은 수량은 입고 대기로 계속 보임)"
@@ -792,7 +792,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 onChange={e => { const d = parseDigits(e.target.value); patchLocal(item.id, { received_quantity: d ? Number(d) : null }); }}
                 onKeyDown={blurOnEnter}
                 onBlur={() => handleReceivedBlur(item)}
-                className={ws.inputNum.replace("w-full", "w-14 shrink-0").replace("text-black", item.received_quantity == null ? "text-black" : fully ? "text-emerald-700" : "text-orange-700")} />
+                className={ws.inputNum.replace("w-full", "w-11 shrink-0").replace("text-black", item.received_quantity == null ? "text-black" : fully ? "text-emerald-700" : "text-orange-700")} />
               <button type="button" onClick={() => handleReceiveAll(item)}
                 title={fully ? "다 들어옴 — 누르면 입고 취소" : "주문수량 전부 입고"}
                 className={ws.btn + (fully ? tone.done : tone.normal)}>
@@ -818,7 +818,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             (item.shipped_quantity ?? 0) > 0 && stock > 0 ? (
               // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
               <div className="flex flex-col items-start gap-1">
-                <span className="text-sm font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${kstMonthDay(item.shipped_at)}` : undefined}>
+                <span className="text-xs font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${kstMonthDay(item.shipped_at)}` : undefined}>
                   <span className="text-emerald-800">{item.shipped_quantity} 출고</span>
                   <span className="text-gray-500"> · </span>
                   <span className="text-orange-700">{stock} 남음</span>
@@ -858,16 +858,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         <div className="flex items-center gap-1.5">
           <button type="button" disabled={!prevDate} onClick={() => prevDate && setSelectedDate(prevDate)}
             title="이전 주문 날짜" aria-label="이전 주문 날짜" className={ws.btnBar + tone.normal + " w-10 px-0"}>◀</button>
-          <span className="min-w-[150px] text-center text-lg font-bold text-black whitespace-nowrap">{formatDateLabel(selectedDate)}</span>
+          <span className="min-w-[130px] text-center text-base font-bold text-black whitespace-nowrap">{formatDateLabel(selectedDate)}</span>
           <button type="button" disabled={!nextDate} onClick={() => nextDate && setSelectedDate(nextDate)}
             title="다음 주문 날짜" aria-label="다음 주문 날짜" className={ws.btnBar + tone.normal + " w-10 px-0"}>▶</button>
           <button type="button" disabled={selectedDate === today} onClick={() => setSelectedDate(today)}
             className={ws.btnBar + tone.off}>오늘</button>
         </div>
-        <div className="flex items-center gap-2 text-[15px] text-gray-700">
+        <div className="flex items-center gap-2 text-sm text-gray-700">
           <span>이 날 <b className="text-black tabular-nums">{dayItems.length}</b>줄</span>
-          {waitingCount > 0 && <span className={badge.base + badge.short + " text-sm"}>입고 대기 {waitingCount}줄</span>}
-          {carriedItems.length > 0 && <span className={badge.base + badge.hold + " text-sm"}>넘어온 보류 {carriedItems.length}줄</span>}
+          {waitingCount > 0 && <span className={badge.base + badge.short}>입고 대기 {waitingCount}줄</span>}
+          {carriedItems.length > 0 && <span className={badge.base + badge.hold}>넘어온 보류 {carriedItems.length}줄</span>}
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Link href="/shipping"
@@ -888,7 +888,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </div>
       </div>
       {/* 알림 줄 — 높이를 미리 잡아 둬서 글이 떠도 표가 밀리지 않음 */}
-      <div className="min-h-[28px] py-1 text-[15px]">
+      <div className="min-h-[24px] py-1 text-sm">
         {statusErr && <span role="alert" className="mr-3 font-medium text-red-700">{statusErr}</span>}
         {draftMsg && <span role="status" className={draftMsg.error ? "font-medium text-red-700" : "text-emerald-800"}>{draftMsg.text}</span>}
       </div>
@@ -898,21 +898,21 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         // 표 안에서 스크롤 — 머리줄(칸 이름)이 위에 붙어 있도록
         <div className="overflow-auto max-h-[calc(100vh-190px)] border border-gray-300 rounded-lg">
           {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 상품명·도매상품명만 남는 폭을 나눠 씀 */}
-          <table className={ws.table + " min-w-[1850px]"}>
+          <table className={ws.table + " min-w-[1240px]"}>
             <colgroup>
-              <col className="w-[112px]" />{/* 관리 */}
+              <col className="w-[88px]" />{/* 관리 */}
               <col />{/* 상품명 */}
               <col />{/* 도매상품명 */}
-              <col className="w-[120px]" />{/* 거래처 */}
-              <col className="w-[140px]" />{/* 옵션 */}
-              <col className="w-[72px]" />{/* 수량 */}
-              <col className="w-[100px]" />{/* 단가 */}
-              <col className="w-[108px]" />{/* 소계 */}
-              <col className="w-[76px]" />{/* 결제 */}
-              <col className="w-[112px]" />{/* 보류 */}
-              <col className="w-[276px]" />{/* 입고 */}
-              <col className="w-[168px]" />{/* 출고 */}
-              <col className="w-[180px]" />{/* 메모 */}
+              <col className="w-[96px]" />{/* 거래처 */}
+              <col className="w-[112px]" />{/* 옵션 */}
+              <col className="w-[52px]" />{/* 수량 */}
+              <col className="w-[76px]" />{/* 단가 */}
+              <col className="w-[80px]" />{/* 소계 */}
+              <col className="w-[56px]" />{/* 결제 */}
+              <col className="w-[76px]" />{/* 보류 */}
+              <col className="w-[208px]" />{/* 입고 */}
+              <col className="w-[120px]" />{/* 출고 */}
+              <col className="w-[120px]" />{/* 메모 */}
             </colgroup>
             <thead>
               <tr>
@@ -950,7 +950,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => setWaitOpen(prev => ({ ...prev, [date]: !open }))}
                             aria-expanded={open}
-                            className={ws.btn + tone.off + " min-w-[200px] justify-start"}>
+                            className={ws.btn + tone.off + " min-w-[170px] justify-start"}>
                             {open ? "▼" : "▶"}&nbsp; {formatDateLabel(date)} 주문 <b className="ml-1 tabular-nums">{rows.length}</b>줄
                           </button>
                           <button type="button" onClick={() => handleReceiveDate(date, rows)}
