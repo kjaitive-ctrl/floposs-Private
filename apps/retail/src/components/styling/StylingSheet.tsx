@@ -69,7 +69,7 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
       else ({ data, error } = await fetchShoots());
     }
     if (error) {
-      const missing = /styling_shoots|styling_open_shoot|schema cache|does not exist/i.test(error.message);
+      const missing = /schema cache|does not exist/i.test(error.message);
       setMsg({ text: missing ? "촬영 회차 준비 중 (마이그 249 적용 필요)" : `촬영 목록 불러오기 실패: ${error.message}`, error: true });
       setLoading(false);
       return;
