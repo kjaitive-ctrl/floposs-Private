@@ -100,11 +100,3 @@ export const styles = {
   badgeInactive: "bg-red-50 text-red-700",
 };
 
-// 상태별 배지 클래스 매핑 (호출부에서 styles.badge와 함께 사용)
-export const badgeClassByStatus: Record<string, string> = {
-  sample_received: styles.badgeSample,
-  shooting_done: styles.badgeShooting,
-  registered: styles.badgeRegistered,
-  returned: styles.badgeReturned,
-  inactive: styles.badgeInactive,
-};

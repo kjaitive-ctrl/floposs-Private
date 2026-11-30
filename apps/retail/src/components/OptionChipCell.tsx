@@ -85,7 +85,7 @@ function buildGroups(variants: Variant[], axis: Axis): ChipGroup[] {
 }
 
 // + 추가: 다른 axis 들의 distinct 값 추출 (카르테시안 곱용)
-function otherAxisValues(variants: Variant[], axis: Axis): { sizes: string[]; colors: string[]; option3s: string[] } {
+function otherAxisValues(variants: Variant[]): { sizes: string[]; colors: string[]; option3s: string[] } {
   const sizes = new Set<string>(), colors = new Set<string>(), option3s = new Set<string>();
   for (const v of variants) {
     if (v.color)   colors.add(v.color);
@@ -177,7 +177,7 @@ export default function OptionChipCell({ productId, variants, axis, onChanged, r
 
     setBusy(true);
     // 다른 axis 의 기존 값과 카르테시안 곱 INSERT
-    const { colors, sizes, option3s } = otherAxisValues(variants, axis);
+    const { colors, sizes, option3s } = otherAxisValues(variants);
     const rows: {
       product_id: string;
       color: string | null; size: string | null; option3: string | null;

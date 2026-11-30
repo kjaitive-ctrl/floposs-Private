@@ -12,6 +12,7 @@ import {
   buildPlatform60Rows, type Platform60SourceProduct,
 } from "@/lib/platform60";
 import { convertToPlatformPrice, type Platform, type FxRates } from "@/lib/platformPricing";
+import { todayKst } from "@/lib/kst";
 
 // ────────────────────────────────────────────
 // 일괄 등록 양식
@@ -107,7 +108,7 @@ export async function batchInsertProducts(
     const o2 = split(pickStr(r, "옵션2(사이즈)"));
     const o3 = split(pickStr(r, "옵션3"));
 
-    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
+    const today = todayKst();
     const launchDate = pickDate(r, "입고일") || today;
     const returnDeadline = pickDate(r, "반납기한") || (() => {
       const d = new Date(launchDate);

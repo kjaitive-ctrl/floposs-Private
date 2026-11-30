@@ -130,10 +130,3 @@ export default function ProductGrid({ products, value, onChange }: Props) {
   );
 }
 
-export function valueToItems(value: Map<string, number>): SubmitItem[] {
-  const items: SubmitItem[] = [];
-  for (const [variantId, qty] of value) {
-    if (qty > 0) items.push({ variant_id: variantId, quantity: qty });
-  }
-  return items;
-}

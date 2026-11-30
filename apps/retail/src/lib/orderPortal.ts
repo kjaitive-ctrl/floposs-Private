@@ -18,11 +18,6 @@ export function isValidPhone(phone: string): boolean {
   return /^010\d{8}$/.test(d);
 }
 
-// 레거시 4자리 PIN 검증 — 로그인 완화용으로만 유지(기존 가입자 보호).
-export function isValidPin(pin: string): boolean {
-  return /^\d{4}$/.test(pin);
-}
-
 // 신규 비밀번호 정책: 8자 이상 + 영문 + 숫자 + 특수문자.
 export function isValidPassword(pw: string): boolean {
   return (
@@ -58,23 +53,6 @@ export function formatBizNumber(value: string | null | undefined): string {
 // 타입 ----------------------------------------------------
 
 export type PaymentMethod = "cash" | "transfer" | "credit";
-
-export interface OrderPortalTenant {
-  id: string;
-  company_name: string;
-  owner_name: string | null;
-  phone: string | null;
-  address: string | null;
-  default_payment_method: PaymentMethod | null;
-}
-
-export interface WholesaleTenantBrief {
-  id: string;
-  company_name: string;
-  owner_name: string | null;
-  phone: string | null;
-  address: string | null;
-}
 
 export interface ProductOption {
   variant_id: string;

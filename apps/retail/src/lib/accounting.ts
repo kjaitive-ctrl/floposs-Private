@@ -69,12 +69,6 @@ export async function loadAccounts(tenantId: string, opts?: { includeSystem?: bo
   return (data ?? []) as Account[];
 }
 
-export async function findAccountByName(tenantId: string, name: string): Promise<Account | null> {
-  const { data } = await supabase.from("accounts").select("id, code, name, gubun, is_system")
-    .eq("tenant_id", tenantId).eq("name", name.trim()).eq("is_active", true).maybeSingle();
-  return data as Account | null;
-}
-
 export async function addAccount(tenantId: string, name: string, gubun: Gubun): Promise<Account | null> {
   const { data, error } = await supabase.from("accounts")
     .insert({ tenant_id: tenantId, name: name.trim(), gubun })
@@ -109,13 +103,6 @@ export async function loadCounterparties(tenantId: string): Promise<Counterparty
     .eq("tenant_id", tenantId).eq("is_active", true).order("name");
   if (error) { console.error("loadCounterparties:", error); return []; }
   return (data ?? []) as Counterparty[];
-}
-
-export async function findCounterpartyByName(tenantId: string, name: string): Promise<Counterparty | null> {
-  const { data } = await supabase.from("counterparties")
-    .select("id, name, account_holder, bank_name, account_number, memo")
-    .eq("tenant_id", tenantId).eq("name", name.trim()).eq("is_active", true).maybeSingle();
-  return data as Counterparty | null;
 }
 
 export async function addCounterparty(tenantId: string, name: string): Promise<Counterparty | null> {

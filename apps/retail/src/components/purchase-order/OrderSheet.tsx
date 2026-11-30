@@ -22,6 +22,7 @@ import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, shipItems, cancelShipment,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, deleteOrderItem, moveOrderItemToToday,
 } from "@/lib/purchaseOrder";
+import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
 const EMPTY_DRAFT = {
   product_id: null as string | null,
@@ -39,11 +40,6 @@ function hasContent(item: OrderItem) {
     || item.supplier_name?.trim() || item.variant_label?.trim() || item.quantity);
 }
 
-// 등록 시각을 한국 날짜(YYYY-MM-DD)로 — 날짜별 보기의 기준.
-function kstDate(value: string | Date) {
-  return new Date(value).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-}
-
 // 이미지로 거래처에 보낼 수 있는 줄.
 function isOrderable(item: OrderItem) {
   return item.quantity > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at;
@@ -59,10 +55,6 @@ function isShippedOut(item: OrderItem) {
   return (item.shipped_quantity ?? 0) > 0 && stockOf(item) === 0;
 }
 
-function formatShortDate(value: string) {
-  return new Date(value).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" });
-}
-
 function formatDateLabel(date: string) {
   return new Date(`${date}T00:00:00+09:00`).toLocaleDateString("ko-KR", {
     timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short",
@@ -71,7 +63,7 @@ function formatDateLabel(date: string) {
 
 // 칸에서 Enter = 저장(blur). 한글 조합 중 Enter 는 무시.
 function blurOnEnter(e: KeyboardEvent<HTMLInputElement>) {
-  if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur();
+  if (isEnter(e)) e.currentTarget.blur();
 }
 
 function focusCell(id: string) {
@@ -88,7 +80,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   const [statusErr, setStatusErr] = useState<string | null>(null);
   const savingDraft = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [today, setToday] = useState(() => kstDate(new Date()));
+  const [today, setToday] = useState(todayKst);
   const [selectedDate, setSelectedDate] = useState(today);
   const [storeName, setStoreName] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -219,7 +211,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   }
 
   function handleDraftEnter(e: KeyboardEvent<HTMLElement>) {
-    if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (!isEnter(e)) return;
     e.preventDefault();
     submitDraft();
   }
@@ -303,7 +295,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const movedDate = kstDate(created_at);
     setToday(movedDate);
     setSelectedDate(movedDate);
-    setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${formatShortDate(item.created_at)} 주문분)` });
+    setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)} 주문분)` });
   }
 
   // 반품·교환·수거·메모·보류 저장 — 실패하면 화면을 되돌리고 알려줌.
@@ -712,7 +704,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 </span>
               )}
               {createdDate !== selectedDate && (
-                <span className={ws.sub}>{formatShortDate(item.created_at)} 주문</span>
+                <span className={ws.sub}>{kstMonthDay(item.created_at)} 주문</span>
               )}
             </div>
           )}
@@ -826,7 +818,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             (item.shipped_quantity ?? 0) > 0 && stock > 0 ? (
               // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
               <div className="flex flex-col items-start gap-1">
-                <span className="text-sm font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${formatShortDate(item.shipped_at)}` : undefined}>
+                <span className="text-sm font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${kstMonthDay(item.shipped_at)}` : undefined}>
                   <span className="text-emerald-800">{item.shipped_quantity} 출고</span>
                   <span className="text-gray-500"> · </span>
                   <span className="text-orange-700">{stock} 남음</span>
@@ -839,7 +831,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               </div>
             ) : (
               <button type="button" onClick={() => handleShipNow(item)}
-                title={isShippedOut(item) ? `${item.shipped_at ? formatShortDate(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
+                title={isShippedOut(item) ? `${item.shipped_at ? kstMonthDay(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
                 className={ws.btn + (isShippedOut(item) ? tone.done : tone.normal)}>
                 {isShippedOut(item) ? "✓ 출고됨" : "즉시출고"}
               </button>

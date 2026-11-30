@@ -15,10 +15,6 @@ export function cycleDayOf(d: Date): number {
   const days = Math.floor((u - ANCHOR) / 86400000);
   return (((days % 14) + 14) % 14) + 1;
 }
-// cycle day(1~14) → {week:1|2, dow:0~6(월~일)}
-export function dayInfo(cd: number): { week: number; dow: number } {
-  return { week: cd <= 7 ? 1 : 2, dow: (cd - 1) % 7 };
-}
 
 export interface Routine {
   id: string;
@@ -52,16 +48,6 @@ export interface ScheduleProject {
 }
 
 // ── 루틴 ──────────────────────────────
-export async function loadRoutines(tenantId: string): Promise<Routine[]> {
-  const { data } = await supabase
-    .from("work_routines")
-    .select("id, assignee, title, cycle_days, sort_order, is_active")
-    .eq("tenant_id", tenantId)
-    .eq("is_active", true)
-    .order("sort_order")
-    .order("created_at");
-  return (data ?? []).map((r) => ({ ...r, cycle_days: (r.cycle_days ?? []) as number[] })) as Routine[];
-}
 
 export async function addRoutine(tenantId: string, title: string, assignee: string | null, cycleDays: number[]): Promise<string | null> {
   const { data, error } = await supabase
@@ -71,47 +57,6 @@ export async function addRoutine(tenantId: string, title: string, assignee: stri
     .single();
   if (error) { console.error("addRoutine:", error); return null; }
   return data.id;
-}
-
-// 루틴 등록 시 향후 2주(등록일 포함 14일) 중 cycle_days 에 해당하는 날짜를 일정에도 자동 등록
-export async function seedRoutineEvents(tenantId: string, title: string, assignee: string | null, cycleDays: number[]): Promise<void> {
-  const today = new Date();
-  for (let i = 0; i < 14; i++) {
-    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
-    if (cycleDays.includes(cycleDayOf(d))) {
-      await addEvent(tenantId, isoDate(d), title, assignee, null);
-    }
-  }
-}
-
-export async function updateRoutine(id: string, patch: Partial<Pick<Routine, "title" | "assignee" | "cycle_days">>): Promise<void> {
-  await supabase.from("work_routines").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
-}
-
-export async function deleteRoutine(id: string): Promise<void> {
-  await supabase.from("work_routines").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
-}
-
-// 특정 날짜에 done 인 routine_id Set (lazy: 체크된 것만 박제)
-export async function loadChecks(routineIds: string[], dateIso: string): Promise<Set<string>> {
-  if (routineIds.length === 0) return new Set();
-  const { data } = await supabase
-    .from("routine_checks")
-    .select("routine_id")
-    .in("routine_id", routineIds)
-    .eq("check_date", dateIso)
-    .eq("done", true);
-  return new Set((data ?? []).map((r: { routine_id: string }) => r.routine_id));
-}
-
-export async function setCheck(routineId: string, dateIso: string, checkedBy: string | null): Promise<void> {
-  await supabase.from("routine_checks").upsert(
-    { routine_id: routineId, check_date: dateIso, done: true, checked_by: checkedBy, checked_at: new Date().toISOString() },
-    { onConflict: "routine_id,check_date" }
-  );
-}
-export async function unsetCheck(routineId: string, dateIso: string): Promise<void> {
-  await supabase.from("routine_checks").delete().eq("routine_id", routineId).eq("check_date", dateIso);
 }
 
 // ── 일정 ──────────────────────────────

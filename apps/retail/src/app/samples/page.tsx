@@ -23,6 +23,7 @@ import MeasurementSheetPrint from "@/components/MeasurementSheetPrint";
 import { useCellNavigation } from "@/lib/useCellNavigation";
 import { useRowAutosave } from "@/lib/useRowAutosave";
 import { useCategoryOptions } from "@/lib/useCategoryOptions";
+import { todayKst } from "@/lib/kst";
 // excelUtils 는 dynamic import — xlsx 라이브러리 (~500KB) 가 버튼 클릭 시점에만 로드
 
 
@@ -191,7 +192,7 @@ export default function SamplesPage() {
         // wholesale_name 빈값이면 호출부에서 차단 (Enter 트리거 가드). 여기 도달 시 값 있음 보장.
 
         // 등록 시 자동 박제: 입고일=KST 오늘, 반납기한=입고일+14일.
-        const kstToday = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
+        const kstToday = todayKst();
         const launchDate = row.launch_date || kstToday;
         const deadlineDate = row.return_deadline || (() => {
           const d = new Date(launchDate);
@@ -603,7 +604,7 @@ export default function SamplesPage() {
   // 실제반납 채워졌으면 평소. 경과=연한 빨강. 0~3일 임박=연한 주황.
   function deadlineCellBg(row: EditableRow): string {
     if (!row.return_deadline || row.return_shipped_date) return "";
-    const kstToday = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" });
+    const kstToday = todayKst();
     const days = Math.floor((Date.parse(row.return_deadline) - Date.parse(kstToday)) / 86400000);
     if (days < 0)  return "bg-red-100";
     if (days <= 3) return "bg-orange-100";

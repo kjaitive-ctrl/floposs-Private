@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { styles } from "@/common/styles";
 import { type OrderProduct } from "@/lib/purchaseOrder";
+import { isEnter } from "@/lib/kst";
 
 interface Props {
   id?: string;
@@ -67,7 +68,7 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
       if (e.key === "ArrowDown") { e.preventDefault(); setActive(a => Math.min(a + 1, hits.length - 1)); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setActive(a => Math.max(a - 1, 0)); return; }
     }
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+    if (isEnter(e)) {
       if (open && hits.length > 0) { e.preventDefault(); commit(hits[active]); return; }
     }
     if (e.key === "Escape") { setOpen(false); return; }

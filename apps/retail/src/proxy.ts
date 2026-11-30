@@ -53,6 +53,8 @@ export const config = {
     "/order/:path*",
     "/samples/:path*",
     "/products/:path*",
+    "/product-status/:path*",
+    "/sku-test/:path*",
     "/routines/:path*",
     "/dashboard/:path*",
     "/purchase-order/:path*",

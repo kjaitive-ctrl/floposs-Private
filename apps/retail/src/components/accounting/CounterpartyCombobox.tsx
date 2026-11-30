@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { styles } from "@/common/styles";
 import { type Counterparty, addCounterparty } from "@/lib/accounting";
+import { isEnter } from "@/lib/kst";
 
 interface Props {
   id?: string;
@@ -71,7 +72,7 @@ export default function CounterpartyCombobox({
       if (e.key === "ArrowUp")   { e.preventDefault(); setActive(a => Math.max(a - 1, 0)); return; }
     }
     // 한글 입력 중 Enter는 조합 확정용으로 먼저 소모될 수 있음 — 조합 중엔 무시.
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+    if (isEnter(e)) {
       e.preventDefault(); commit(open && hits.length > 0 ? hits[active] : undefined); return;
     }
     if (e.key === "Escape") { setOpen(false); return; }

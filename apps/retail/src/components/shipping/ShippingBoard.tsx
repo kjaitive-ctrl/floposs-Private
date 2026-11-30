@@ -15,6 +15,7 @@ import {
   type ClaimRow, type ShipmentRow, type StockGroup,
   createClaim, groupStock, loadClaims, loadShipments, matchesSearch, updateClaim,
 } from "@/lib/shipping";
+import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
 type Tab = "ship" | "claim" | "history";
 
@@ -24,14 +25,8 @@ interface ClaimDraft { qty?: number; memo?: string }
 const TH = ws.th;
 const CELL_INPUT = ws.input;
 
-function kstDate(value: string) {
-  return new Date(value).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
-}
-function shortDate(value: string) {
-  return new Date(value).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric" });
-}
 function thisMonth() {
-  return kstDate(new Date().toISOString()).slice(0, 7);
+  return todayKst().slice(0, 7);
 }
 function itemName(item: OrderItem | undefined) {
   return item ? (item.product_name || item.wholesale_name || "(이름 없음)") : "(지워진 줄)";
@@ -143,7 +138,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
 
   function handleCancelShipment(s: ShipmentRow) {
     const item = itemById.get(s.item_id);
-    if (!confirm(`${shortDate(s.shipped_at)} ${itemName(item)} ${s.quantity}장 출고를 취소할까요? 보유로 돌아갑니다.`)) return;
+    if (!confirm(`${kstMonthDay(s.shipped_at)} ${itemName(item)} ${s.quantity}장 출고를 취소할까요? 보유로 돌아갑니다.`)) return;
     run(() => cancelShipment({ shipmentId: s.id }), `출고 취소: ${itemName(item)} ${s.quantity}장`);
   }
 
@@ -230,7 +225,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                           value={d.qty == null ? "" : String(d.qty)} placeholder={g.stock > 0 ? String(g.stock) : "-"}
                           onFocus={e => e.target.select()}
                           onChange={e => { const v = parseDigits(e.target.value); setD({ qty: v ? Number(v) : undefined }); }}
-                          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) handleShip(g); }}
+                          onKeyDown={e => { if (isEnter(e)) handleShip(g); }}
                           className={CELL_INPUT + " text-right disabled:bg-gray-50"} />
                       </td>
                       <td className="px-2 py-1">
@@ -400,7 +395,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                   const cancelled = !!s.cancelled_at;
                   return (
                     <tr key={s.id} className={"border-t border-gray-100 " + (cancelled ? "text-gray-500 line-through" : "text-black")}>
-                      <td className="px-2 py-1.5 tabular-nums">{shortDate(s.shipped_at)}</td>
+                      <td className="px-2 py-1.5 tabular-nums">{kstMonthDay(s.shipped_at)}</td>
                       <td className="px-2 py-1.5 truncate">{itemName(item)}</td>
                       <td className="px-2 py-1.5 truncate">{item?.variant_label || "-"}</td>
                       <td className="px-2 py-1.5 truncate text-gray-600">{item?.supplier_name ?? ""}</td>
@@ -463,7 +458,7 @@ function ClaimTable({ title, rows, itemById, actions, empty, muted }: {
               return (
                 <Fragment key={c.id}>
                   <tr className={"border-t border-gray-100 " + (muted ? "text-gray-600" : "text-black")}>
-                    <td className="px-2 py-1.5 tabular-nums">{shortDate(muted ? (c.collected_at ?? c.requested_at) : c.requested_at)}</td>
+                    <td className="px-2 py-1.5 tabular-nums">{kstMonthDay(muted ? (c.collected_at ?? c.requested_at) : c.requested_at)}</td>
                     <td className="px-2 py-1.5 truncate">{itemName(item)}</td>
                     <td className="px-2 py-1.5 truncate">{item?.variant_label || "-"}</td>
                     <td className="px-2 py-1.5">

@@ -326,8 +326,9 @@ function ProductsPageInner() {
     // fetchItems 는 async — 내부 await 후 setState 라 lint set-state-in-effect 는 false positive.
     // (effect body 자체는 setState 안 부름; data fetching 은 effect 의 정상 사용처.)
     // page/pageSize/appliedSearch/searchCol/category/soldOutFilter 변경 시 자동 재조회.
-    // eslint-disable-next-line react-hooks/set-state-in-effect, react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (tenant?.id) fetchItems(tenant.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenant?.id, page, pageSize, appliedSearch, searchCol, category, soldOutFilter, supplierId]);
 
   type EditField = "consumer_name" | "sale_price" | "consumer_price" | "regular_sale_price";

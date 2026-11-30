@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { supabaseBoard, boardEmail } from "@/lib/supabase-board";
+import { isEnter } from "@/lib/kst";
 
 // 전자노트 보드 (도매 수신) — 프라이버시 게이트.
 // 미인증: 티저(매장명·건수만) + 게이트(클레임=전화매칭+비번 / 로그인=비번).
@@ -197,7 +198,10 @@ export default function NoteBoardPage() {
                 )}
                 <input type="password" placeholder={head.claimed ? "비밀번호" : "새 비밀번호 (6자 이상)"} value={password}
                   onChange={e => setPassword(e.target.value)}
-                  onKeyDown={e => { if (e.key === "Enter") (head.claimed ? doLogin() : doClaim()); }}
+                  onKeyDown={e => {
+                    if (!isEnter(e)) return;
+                    if (head.claimed) doLogin(); else doClaim();
+                  }}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" />
                 {gateError && <p className="text-xs text-red-600">⚠ {gateError}</p>}
                 <button onClick={head.claimed ? doLogin : doClaim} disabled={gateBusy}

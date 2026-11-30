@@ -14,6 +14,7 @@ import {
   type Account, type Counterparty, type JournalEntry, type ManualJournalLineInput,
   loadAccounts, loadCounterparties, loadJournalEntries, createManualJournalEntry, deleteManualJournalEntry,
 } from "@/lib/accounting";
+import { todayKst } from "@/lib/kst";
 
 interface DraftLine {
   account_id: string;
@@ -35,7 +36,7 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
   const [loading, setLoading] = useState(true);
 
   const [drafting, setDrafting] = useState(false);
-  const [draftDate, setDraftDate] = useState(() => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" }));
+  const [draftDate, setDraftDate] = useState(() => todayKst());
   const [draftMemo, setDraftMemo] = useState("");
   const [draftLines, setDraftLines] = useState<DraftLine[]>([blankLine(), blankLine()]);
   const [draftErr, setDraftErr] = useState<string | null>(null);
@@ -64,7 +65,7 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
   }
 
   function resetDraft() {
-    setDraftDate(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" }));
+    setDraftDate(todayKst());
     setDraftMemo("");
     setDraftLines([blankLine(), blankLine()]);
     setDraftErr(null);

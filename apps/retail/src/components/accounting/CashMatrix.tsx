@@ -19,6 +19,7 @@ import {
   addBlankLineItems, updateCashLineItem, deactivateCashLineItem, updateCounterparty, deactivateCounterparty,
   loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
 } from "@/lib/accounting";
+import { todayKst } from "@/lib/kst";
 
 // 관리(삭제 등 행 액션)를 맨 왼쪽에 — 날짜열까지 스크롤 안 해도 바로 지울 수 있게.
 // 적요(거래 성격)는 그다음 — 거래처보다 "무엇 때문인지"를 먼저 입력.
@@ -60,7 +61,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [addRowsErr, setAddRowsErr] = useState<string | null>(null);
   const [openingBalance, setOpeningBalance] = useState<number | null>(null);
   const [anchorForm, setAnchorForm] = useState(false);
-  const [anchorDate, setAnchorDate] = useState(() => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Seoul" }));
+  const [anchorDate, setAnchorDate] = useState(() => todayKst());
   const [anchorAmount, setAnchorAmount] = useState("");
   const [tableErr, setTableErr] = useState<string | null>(null);
   const [cpPanelOpen, setCpPanelOpen] = useState(false);

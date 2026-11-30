@@ -33,7 +33,7 @@ export default function SizeModal({
   tenantId, productId, productName, initialSizes, initialCategory, onClose, onSaved,
 }: Props) {
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [category, setCategory] = useState<string>(initialCategory ?? "");
+  const [category] = useState<string>(initialCategory ?? "");
   const [rows, setRows] = useState<MeasurementRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
