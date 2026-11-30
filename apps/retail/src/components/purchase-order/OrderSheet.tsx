@@ -654,8 +654,12 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               onDragEnd={() => { setDragId(null); setDropAt(null); }}
               className="text-gray-300 hover:text-black mr-1 cursor-grab active:cursor-grabbing select-none">⠿</span>
           )}
-          <button type="button" onClick={() => handleCopy(item)} className="text-gray-300 hover:text-black mr-1" title="이 줄 복사 (옵션만 바꿔서 새로 주문)">⧉</button>
-          <button type="button" onClick={() => handleDelete(item)} className="text-gray-300 hover:text-red-600" title="이 행 삭제">×</button>
+          <button type="button" onClick={() => handleCopy(item)} aria-label="이 줄 복사"
+            className="inline-flex items-center justify-center w-8 h-8 mr-1 rounded border border-gray-300 bg-white text-lg leading-none text-gray-600 hover:border-black hover:text-black"
+            title="이 줄 복사 (옵션만 바꿔서 새로 주문)">⧉</button>
+          <button type="button" onClick={() => handleDelete(item)} aria-label="이 줄 삭제"
+            className="inline-flex items-center justify-center w-8 h-8 rounded border border-gray-300 bg-white text-xl leading-none text-gray-600 hover:border-red-600 hover:text-red-600"
+            title="이 행 삭제">×</button>
         </td>
         <td className="px-1 py-1 min-w-[140px]">
           <ProductPickerCombobox
