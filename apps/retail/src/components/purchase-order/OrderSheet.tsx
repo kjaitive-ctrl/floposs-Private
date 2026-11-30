@@ -5,9 +5,10 @@
 // 거래처별로 묶어서 보여줌 — [이미지 복사]로 그 거래처 발주서를 카톡 등으로 수동 전송하는
 // 용도(정식 발주 제출(order_notes)과는 별개, 가벼운 개인 시트). 마이그 231.
 // 등록은 샘플 등록처럼 맨 위 입력 줄에서 — Enter 로 저장하면 거래처 묶음으로 들어가고 다시 입력 줄로.
-// 줄마다 반품·교환·수거완료·메모·보류(마이그 237) — 표에서만 관리하고 이미지에는 나가지 않음.
-// 보류·반품·교환 줄은 거래처에 다시 주문되면 안 되므로 이미지에서 줄째 뺌.
+// 줄마다 메모·보류·입고 — 표에서만 관리하고 이미지에는 나가지 않음. 보류·미입고 줄은 이미지에서 뺌.
+// 출고·협찬·고객 반품·교환은 출고·반품 화면(/shipping, 마이그 249). 여기 [즉시출고]도 같은 출고 기록을 남김.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import Link from "next/link";
 import { styles } from "@/common/styles";
 import { formatComma, parseDigits, sanitizeFilename } from "@/lib/format";
 import { supabase } from "@/lib/supabase";
@@ -17,7 +18,7 @@ import ZigzagImportModal from "@/components/purchase-order/ZigzagImportModal";
 import BulkTransferModal from "@/components/purchase-order/BulkTransferModal";
 import { rememberZigzagNo } from "@/lib/zigzagImport";
 import {
-  type OrderClaimType, type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf,
+  type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, shipItems, cancelShipment,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, deleteOrderItem, moveOrderItemToToday,
 } from "@/lib/purchaseOrder";
 
@@ -44,7 +45,7 @@ function kstDate(value: string | Date) {
 
 // 이미지로 거래처에 보낼 수 있는 줄.
 function isOrderable(item: OrderItem) {
-  return item.quantity > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at && !item.claim_type;
+  return item.quantity > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at;
 }
 
 // 주문수량만큼 다 들어온 줄 — [전체입고] 버튼이 "입고완료"로 바뀜.
@@ -88,9 +89,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   // 거래처별 복사 결과 문구 (잠시 표시)
   const [copyStatus, setCopyStatus] = useState<{ supplier: string; text: string; error?: boolean } | null>(null);
   const copyStatusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 보유재고 목록 펼침 + 줄마다 출고할 장수 (비우면 전부)
-  const [stockOpen, setStockOpen] = useState(false);
-  const [shipQty, setShipQty] = useState<Record<string, number>>({});
   // 줄 순서 바꾸기 (손잡이 ⠿ 끌어다 놓기) — 같은 묶음(거래처 / 넘어온 보류·미입고) 안에서만
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | null>(null);
@@ -334,16 +332,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     saveStatus(item, { payment_method: item.payment_method === "cash" ? "transfer" : "cash" });
   }
 
-  // 같은 버튼을 다시 누르면 해제. 수량은 1부터 — 여러 개인 줄은 칸에서 고침.
-  function handleClaim(item: OrderItem, type: OrderClaimType) {
-    if (item.claim_type !== type) {
-      saveStatus(item, { claim_type: type, claim_quantity: item.claim_quantity ?? 1 });
-      return;
-    }
-    if (item.claim_collected_at && !confirm("수거완료 기록도 함께 지워집니다. 해제할까요?")) return;
-    saveStatus(item, { claim_type: null, claim_quantity: null, claim_collected_at: null });
-  }
-
   // 보류(아직 주문 안 함)·미입고(주문했는데 안 들어옴) — 같은 버튼을 다시 누르면 해제.
   // 둘 다 held_at 을 써서 다음 날짜부터 맨 위에 계속 보임.
   function toggleHold(item: OrderItem, reason: "not_received" | null) {
@@ -368,7 +356,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const name = item.product_name || item.wholesale_name || "(이름 없음)";
     if (received === null) return;
     if (received < item.quantity) {
-      setDraftMsg({ text: `${shipped ? "출고" : "입고"} ${received}장 — 미입고 ${item.quantity - received}장은 다음 날짜로 넘어갑니다: ${name}` });
+      setDraftMsg({ text: `${shipped ? "출고" : "입고"} ${received}장 — 미입고 ${item.quantity - received}장은 입고 대기로 남습니다: ${name}` });
     } else if (item.held_reason === "not_received") {
       setDraftMsg({ text: `입고 완료 — 미입고 해제${shipped ? " · 출고" : ""}: ${name}` });
     } else if (shipped) {
@@ -409,69 +397,45 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     if (ok) await registerSampleIfReceived(item, received);
   }
 
+  // 출고는 DB 함수(po_ship)로 — 출고 기록(날짜·수량·판매/협찬)이 같이 남음. 마이그 249.
+  async function shipLine(item: OrderItem, quantity: number) {
+    const error = await shipItems([item.id], quantity);
+    if (error) { setStatusErr(`출고 실패: ${error}`); return false; }
+    patchLocal(item.id, { shipped_quantity: (item.shipped_quantity ?? 0) + quantity, shipped_at: new Date().toISOString() });
+    return true;
+  }
+
   // [즉시출고] — 입고 칸을 비워 두면 주문수량 전부 들어온 걸로 보고, 들어온 만큼 바로 출고(보유 0).
-  // 이미 다 출고된 줄에서 누르면 출고 취소.
+  // 이미 다 출고된 줄에서 누르면 그 줄의 출고 전부 취소.
   async function handleShipNow(item: OrderItem) {
+    setStatusErr(null);
     if (isShippedOut(item)) {
-      if (!confirm("출고를 취소할까요? 보유재고로 돌아갑니다.")) return;
-      saveStatus(item, { shipped_quantity: 0, shipped_at: null });
+      if (!confirm("이 줄의 출고를 전부 취소할까요? 보유로 돌아갑니다.")) return;
+      const error = await cancelShipment({ itemId: item.id });
+      if (error) { setStatusErr(`출고 취소 실패: ${error}`); return; }
+      patchLocal(item.id, { shipped_quantity: 0, shipped_at: null });
       return;
     }
     const received = item.received_quantity ?? item.quantity;
-    const collected = item.claim_type && item.claim_collected_at ? (item.claim_quantity ?? 0) : 0;
-    const ok = await saveStatus(item, {
-      ...receivePatch(item, received),
-      shipped_quantity: received + collected,
-      shipped_at: new Date().toISOString(),
-    });
+    const ok = await saveStatus(item, receivePatch(item, received));
+    if (!ok) return;
+    const rest = received + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0);
+    if (rest > 0 && !(await shipLine(item, rest))) return;
     receiveMessage(item, received, true);
-    // 즉시출고도 입고로 봄 — 샘플요청 줄이면 샘플 탭 등록
-    if (ok) await registerSampleIfReceived({ ...item, received_quantity: received }, received);
   }
 
   // 일부 출고된 줄의 [남은 N장 출고] — 보유로 남은 것만 추가 출고.
   async function handleShipRest(item: OrderItem) {
     const rest = stockOf(item);
     if (rest <= 0) return;
-    const ok = await saveStatus(item, { shipped_quantity: (item.shipped_quantity ?? 0) + rest, shipped_at: new Date().toISOString() });
-    if (ok) setDraftMsg({ text: `출고: ${item.product_name || item.wholesale_name || "(이름 없음)"} 남은 ${rest}장` });
-  }
-
-  // 보유재고 목록의 [전부 출고] — 남은 것 모두.
-  async function handleShipAll() {
-    const targets = items.filter(item => stockOf(item) > 0);
-    if (targets.length === 0 || !confirm(`보유재고 ${targets.length}줄을 전부 출고할까요?`)) return;
-    const now = new Date().toISOString();
-    for (const item of targets) {
-      await saveStatus(item, { shipped_quantity: (item.shipped_quantity ?? 0) + stockOf(item), shipped_at: now });
+    setStatusErr(null);
+    if (await shipLine(item, rest)) {
+      setDraftMsg({ text: `출고: ${item.product_name || item.wholesale_name || "(이름 없음)"} 남은 ${rest}장` });
     }
-    setDraftMsg({ text: `보유재고 ${targets.length}줄 전부 출고` });
   }
 
-  function handleClaimQuantityBlur(item: OrderItem) {
-    const quantity = Math.min(Math.max(item.claim_quantity ?? 1, 1), Math.max(item.quantity, 1));
-    saveStatus(item, { claim_quantity: quantity });
-  }
-
-  // 주문 수량을 줄이면 반품·교환 수량이 넘치지 않게 같이 맞춤.
   function handleQuantityBlur(item: OrderItem) {
-    const quantity = item.quantity ?? 0;
-    const maxClaim = Math.max(quantity, 1);
-    if (item.claim_quantity && item.claim_quantity > maxClaim) {
-      saveStatus(item, { quantity, claim_quantity: maxClaim });
-    } else {
-      updateOrderItem(item.id, { quantity });
-    }
-  }
-
-  // 보유재고에서 출고 — 장수를 적으면 그만큼만(부분 출고), 비우면 남은 것 전부.
-  async function handleShip(item: OrderItem) {
-    const stock = stockOf(item);
-    if (stock <= 0) return;
-    const n = Math.min(Math.max(shipQty[item.id] ?? stock, 1), stock);
-    setShipQty(prev => { const next = { ...prev }; delete next[item.id]; return next; });
-    await saveStatus(item, { shipped_quantity: (item.shipped_quantity ?? 0) + n, shipped_at: new Date().toISOString() });
-    setDraftMsg({ text: `출고: ${item.product_name || item.wholesale_name || "(이름 없음)"} ${n}장${stock - n > 0 ? ` (남은 ${stock - n}장)` : ""}` });
+    updateOrderItem(item.id, { quantity: item.quantity ?? 0 });
   }
 
   const stockItems = useMemo(() => items.filter(item => stockOf(item) > 0), [items]);
@@ -564,7 +528,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   async function handleCopyImage(supplier: string, rows: OrderItem[]) {
     const targets = rows.filter(isOrderable);
     if (targets.length === 0) return;
-    const excluded = rows.filter(i => i.held_at || i.claim_type).length;
+    const excluded = rows.filter(i => i.held_at).length;
     const store = storeName || companyName;
     const company = companyName.replace(/^\(주\)\s*/, "주식회사 ");
     const image = renderOrderImage(`${store}/주문`, store === companyName ? "" : `(${company})`, targets.map(toImageRow));
@@ -575,7 +539,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       const base = result === "copied" ? `복사됨 ${targets.length}줄 — 카톡에 붙여넣으세요` : `복사가 막혀 파일로 내려받았습니다 (${targets.length}줄)`;
       const notes = [
         noOption > 0 ? `옵션 없는 줄 ${noOption}개` : "",
-        excluded > 0 ? `보류·미입고·반품·교환 ${excluded}줄 제외` : "",
+        excluded > 0 ? `보류·미입고 ${excluded}줄 제외` : "",
       ].filter(Boolean);
       status = { supplier, text: [base, ...notes].join(" · ") };
     } catch (e) {
@@ -659,7 +623,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             className={styles.gridInput + " text-right"} />
         </td>
         <td className="px-2 py-1 w-24 text-right text-black font-medium">{formatComma(draft.unit_price * draft.quantity)}</td>
-        <td colSpan={7} />
+        <td colSpan={5} />
       </tr>
     );
   }
@@ -837,7 +801,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           )}
         </td>
         <td className="px-1 py-1 whitespace-nowrap">
-          {canReceive ? (
+          {item.is_sample_request ? (
+            <span className="text-gray-400" title="샘플은 빌린 물건이라 출고·재고가 아닙니다 — 반납은 샘플 탭">샘플</span>
+          ) : canReceive ? (
             (item.shipped_quantity ?? 0) > 0 && stockOf(item) > 0 ? (
               // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
               <div className="flex items-center gap-1">
@@ -869,38 +835,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             onBlur={e => { const v = e.target.value.trim(); if (v !== (item.memo ?? "")) saveStatus(item, { memo: v || null }); }}
             className={styles.gridInput} />
         </td>
-        <td className="px-2 py-1 border-l border-gray-200 whitespace-nowrap">
-          <div className="flex items-center gap-1">
-            <button type="button" disabled={item.quantity <= 0} onClick={() => handleClaim(item, "return")}
-              title={item.quantity <= 0 ? "수량이 있는 줄만 표시할 수 있습니다" : "고객 반품 (출고·재고 화면이 생기면 그쪽으로 옮김)"}
-              className={(item.claim_type === "return" ? styles.btnSmallRed : styles.btnSmallGhost) + " disabled:opacity-30 disabled:cursor-not-allowed"}>반품</button>
-            <button type="button" disabled={item.quantity <= 0} onClick={() => handleClaim(item, "exchange")}
-              title={item.quantity <= 0 ? "수량이 있는 줄만 표시할 수 있습니다" : "고객 교환 (출고·재고 화면이 생기면 그쪽으로 옮김)"}
-              className={(item.claim_type === "exchange" ? styles.btnSmallBlue : styles.btnSmallGhost) + " disabled:opacity-30 disabled:cursor-not-allowed"}>교환</button>
-            {item.claim_type && item.quantity > 1 && (
-              <span className="flex items-center gap-0.5 ml-1 text-gray-500">
-                <input value={formatComma(item.claim_quantity ?? "")} aria-label="반품·교환 수량"
-                  onFocus={e => e.target.select()}
-                  onChange={e => patchLocal(item.id, { claim_quantity: Number(parseDigits(e.target.value) || "0") })}
-                  onBlur={() => handleClaimQuantityBlur(item)}
-                  className="w-8 px-1 py-0.5 text-xs text-right text-black border border-gray-300 rounded" />
-                /{item.quantity}
-              </span>
-            )}
-          </div>
-        </td>
-        <td className="px-2 py-1 whitespace-nowrap">
-          {item.claim_type ? (
-            <button type="button"
-              onClick={() => saveStatus(item, { claim_collected_at: item.claim_collected_at ? null : new Date().toISOString() })}
-              title={item.claim_collected_at ? "누르면 수거 전으로 되돌림" : "고객에게서 수거했으면 누르세요"}
-              className={item.claim_collected_at ? styles.btnSmallGreen : styles.btnSmall + " bg-white"}>
-              {item.claim_collected_at ? `수거완료 ${formatShortDate(item.claim_collected_at)}` : "수거완료"}
-            </button>
-          ) : (
-            <span className="text-gray-300">-</span>
-          )}
-        </td>
       </tr>
     );
   }
@@ -920,11 +854,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         <span className="text-xs text-gray-500">
           {dayItems.length}행{waitingCount > 0 && ` · 입고 대기 ${waitingCount}줄`}{carriedItems.length > 0 && ` · 넘어온 보류 ${carriedItems.length}줄`}
         </span>
-        <button type="button" disabled={stockItems.length === 0} onClick={() => setStockOpen(o => !o)}
-          title={stockItems.length === 0 ? "보유재고 없음 (입고 또는 반품·교환 수거완료된 줄이 보유로 잡힘)" : "입고됐거나 반품·교환으로 돌아와서 아직 출고 안 한 물건"}
-          className={(stockOpen ? styles.btnSmallGreen : styles.btnSmall + " bg-white") + " whitespace-nowrap disabled:opacity-30 disabled:cursor-not-allowed"}>
-          보유재고 {stockTotal}장 {stockOpen ? "▲" : "▼"}
-        </button>
+        <Link href="/shipping"
+          title="들어온 물건 출고·협찬, 고객 반품·교환은 출고·반품 화면에서"
+          className={styles.btnSmall + " bg-white whitespace-nowrap"}>
+          출고·반품 (보유 {stockTotal}장) →
+        </Link>
         <button type="button" onClick={() => setZigzagOpen(true)}
           title="지그재그 배송준비중 주문 엑셀을 올리면 상품을 찾아 오늘 주문서로 만듭니다 (못 찾은 건 거래처: 미분류)"
           className={styles.btnSmall + " bg-white whitespace-nowrap"}>
@@ -938,93 +872,49 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         {statusErr && <span role="alert" className="text-xs text-red-600">{statusErr}</span>}
         {draftMsg && <span role="status" className={"text-xs " + (draftMsg.error ? "text-red-600" : "text-emerald-700")}>{draftMsg.text}</span>}
       </div>
-      {stockOpen && stockItems.length > 0 && (
-        <div className="overflow-x-auto border border-emerald-200 rounded-lg mb-3">
-          <table className="w-full text-xs border-collapse">
-            <thead>
-              <tr className="bg-emerald-50">
-                <th className={styles.thLeft}>주문일</th>
-                <th className={styles.thLeft}>상품명</th>
-                <th className={styles.thLeft}>도매상품명</th>
-                <th className={styles.thLeft}>거래처</th>
-                <th className={styles.thLeft}>옵션</th>
-                <th className={styles.thLeft}>들어온 이유</th>
-                <th className={styles.th}>보유</th>
-                <th className={styles.thLeft}>
-                  <div className="flex items-center gap-2">
-                    출고
-                    <button type="button" onClick={handleShipAll} className={styles.btnSmall + " bg-white font-normal"}>전부 출고</button>
-                  </div>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {stockItems.map(item => {
-                const stock = stockOf(item);
-                const reasons = [
-                  item.received_quantity ? `입고 ${item.received_quantity}` : "",
-                  item.claim_type && item.claim_collected_at ? `${item.claim_type === "return" ? "반품" : "교환"} 수거 ${item.claim_quantity ?? 0}` : "",
-                  item.shipped_quantity ? `출고 ${item.shipped_quantity}` : "",
-                ].filter(Boolean).join(" · ");
-                return (
-                  <tr key={item.id} className={styles.tr}>
-                    <td className="px-2 py-1 text-gray-500 whitespace-nowrap">{formatShortDate(item.created_at)}</td>
-                    <td className="px-2 py-1 text-black">{item.product_name}</td>
-                    <td className="px-2 py-1 text-gray-600">{item.wholesale_name}</td>
-                    <td className="px-2 py-1 text-gray-600">{item.supplier_name}</td>
-                    <td className="px-2 py-1 text-black">{item.variant_label}</td>
-                    <td className="px-2 py-1 text-gray-500 whitespace-nowrap">{reasons}</td>
-                    <td className="px-2 py-1 text-right font-bold text-emerald-700 whitespace-nowrap">{stock}장</td>
-                    <td className="px-2 py-1 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
-                        <input value={shipQty[item.id] == null ? "" : formatComma(shipQty[item.id])} placeholder={String(stock)}
-                          aria-label="출고 장수"
-                          onFocus={e => e.target.select()}
-                          onChange={e => { const d = parseDigits(e.target.value); setShipQty(prev => { const next = { ...prev }; if (d) next[item.id] = Number(d); else delete next[item.id]; return next; }); }}
-                          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) handleShip(item); }}
-                          className="w-12 px-1 py-0.5 text-xs text-right text-black border border-gray-300 rounded" />
-                        <span className="text-gray-500">장</span>
-                        <button type="button" onClick={() => handleShip(item)}
-                          title="적은 장수만큼 출고 (비우면 전부)"
-                          className={styles.btnSmall + " bg-white"}>출고</button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
       {loading ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (
         <div className="overflow-x-auto border border-gray-200 rounded-lg mb-3">
-          <table className="w-full text-xs border-collapse">
+          {/* 칸 폭 고정 — 버튼·글자가 바뀌어도 숫자 칸 위치가 흔들리지 않게. 상품명·도매상품명·메모만 남는 폭을 나눠 씀 */}
+          <table className="w-full min-w-[1700px] table-fixed text-xs border-collapse">
+            <colgroup>
+              <col className="w-[96px]" />{/* 관리 */}
+              <col />{/* 상품명 */}
+              <col />{/* 도매상품명 */}
+              <col className="w-[110px]" />{/* 거래처 */}
+              <col className="w-[130px]" />{/* 옵션 */}
+              <col className="w-[64px]" />{/* 수량 */}
+              <col className="w-[88px]" />{/* 단가 */}
+              <col className="w-[96px]" />{/* 소계 */}
+              <col className="w-[72px]" />{/* 결제 */}
+              <col className="w-[170px]" />{/* 보류 */}
+              <col className="w-[250px]" />{/* 입고 */}
+              <col className="w-[200px]" />{/* 출고 */}
+              <col />{/* 메모 */}
+            </colgroup>
             <thead>
-              <tr className="bg-gray-50">
-                <th className={styles.th + " w-8"}>관리</th>
-                <th className={styles.thLeft}>상품명</th>
-                <th className={styles.thLeft}>도매상품명</th>
-                <th className={styles.thLeft}>거래처</th>
-                <th className={styles.th}>옵션</th>
-                <th className={styles.th}>수량</th>
-                <th className={styles.th}>단가</th>
-                <th className={styles.th}>소계</th>
-                <th className={styles.th}>결제</th>
-                <th className={styles.thLeft}>보류</th>
-                <th className={styles.thLeft + " border-l border-gray-200"}>입고</th>
-                <th className={styles.thLeft}>출고</th>
-                <th className={styles.thLeft}>메모</th>
-                <th className={styles.thLeft + " border-l border-gray-200"}>반품·교환</th>
-                <th className={styles.thLeft}>수거</th>
+              <tr className="bg-gray-50 text-black">
+                <th className="px-2 py-2 font-medium text-center">관리</th>
+                <th className="px-2 py-2 font-medium text-left">상품명</th>
+                <th className="px-2 py-2 font-medium text-left">도매상품명</th>
+                <th className="px-2 py-2 font-medium text-left">거래처</th>
+                <th className="px-2 py-2 font-medium text-left">옵션</th>
+                <th className="px-2 py-2 font-medium text-right">수량</th>
+                <th className="px-2 py-2 font-medium text-right">단가</th>
+                <th className="px-2 py-2 font-medium text-right">소계</th>
+                <th className="px-2 py-2 font-medium text-center">결제</th>
+                <th className="px-2 py-2 font-medium text-left">보류</th>
+                <th className="px-2 py-2 font-medium text-left border-l border-gray-200">입고</th>
+                <th className="px-2 py-2 font-medium text-left">출고</th>
+                <th className="px-2 py-2 font-medium text-left">메모</th>
               </tr>
             </thead>
             <tbody>
               {renderDraftRow()}
               {waitingByDate.length > 0 && (
                 <tr>
-                  <td colSpan={15} className="px-2 pt-3 pb-1 bg-sky-50">
+                  <td colSpan={13} className="px-2 pt-3 pb-1 bg-sky-50">
                     <span className="text-sm font-bold text-black">입고 대기: 이전 날짜 주문 중 아직 다 안 들어온 것 {waitingCount}줄</span>
                   </td>
                 </tr>
@@ -1034,7 +924,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={`wait-${date}`}>
                     <tr>
-                      <td colSpan={15} className="px-2 py-1 bg-sky-50/50 border-t border-sky-100">
+                      <td colSpan={13} className="px-2 py-1 bg-sky-50/50 border-t border-sky-100">
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => setWaitOpen(prev => ({ ...prev, [date]: !open }))}
                             className="text-xs font-medium text-black hover:underline">
@@ -1053,7 +943,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               {carriedItems.length > 0 && (
                 <>
                   <tr>
-                    <td colSpan={15} className="px-2 pt-3 pb-1 bg-orange-50">
+                    <td colSpan={13} className="px-2 pt-3 pb-1 bg-orange-50">
                       <span className="text-sm font-bold text-black">보류: 이전 날짜에서 넘어온 (아직 주문 안 한) 줄</span>
                     </td>
                   </tr>
@@ -1065,12 +955,12 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={supplier}>
                     <tr>
-                      <td colSpan={15} className="px-2 pt-3 pb-1 bg-gray-50">
+                      <td colSpan={13} className="px-2 pt-3 pb-1 bg-gray-50">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-bold text-black">거래처: {supplier}</span>
                           <button type="button" disabled={copyable === 0}
                             onClick={() => handleCopyImage(supplier, rows)}
-                            title={copyable === 0 ? "복사할 줄이 없습니다 (수량 없음 또는 보류·미입고·반품·교환)" : "수량이 있는 줄만 이미지로 복사 (단가·메모 제외, 보류·미입고·반품·교환 줄 제외)"}
+                            title={copyable === 0 ? "복사할 줄이 없습니다 (수량 없음 또는 보류·미입고)" : "수량이 있는 줄만 이미지로 복사 (단가·메모 제외, 보류·미입고 줄 제외)"}
                             className={styles.btnSmall + " whitespace-nowrap bg-white disabled:opacity-30 disabled:cursor-not-allowed"}>
                             이미지 복사
                           </button>

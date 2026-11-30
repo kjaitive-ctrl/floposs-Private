@@ -73,6 +73,8 @@ export interface OrderItem {
   // 마이그 239 — 보유재고 출고(누적).
   shipped_quantity?: number | null;
   shipped_at?: string | null;
+  // 마이그 249 — 고객 반품·교환 수거완료 누적 (보유에 +)
+  returned_quantity?: number | null;
   // 마이그 242 — 스타일링에서 온 샘플요청 줄. 입고 시 샘플 탭 상품(sample_product_id) 생성.
   is_sample_request?: boolean;
   styling_cell_id?: string | null;
@@ -86,9 +88,29 @@ export interface OrderItem {
 }
 
 // 보유 = 입고 + 반품·교환 수거완료 − 출고. 입고를 안 적은 줄은 0.
+// 마이그 249: 고객 반품·교환 수거완료분은 returned_quantity 로 (DB 함수 po_stock 과 같은 식).
+// 샘플요청 줄은 빌린 물건이라 보유재고가 아님 (반납은 샘플 탭). 샘결(구매 전환)은 나중에.
 export function stockOf(item: OrderItem): number {
-  const collected = item.claim_type && item.claim_collected_at ? (item.claim_quantity ?? 0) : 0;
-  return Math.max(0, (item.received_quantity ?? 0) + collected - (item.shipped_quantity ?? 0));
+  if (item.is_sample_request) return 0;
+  return Math.max(0, (item.received_quantity ?? 0) + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0));
+}
+
+// ── 출고·고객 반품 (마이그 249) — 수량 변경은 DB 함수만 (기록 표와 같이 바뀜) ──
+export async function shipItems(
+  itemIds: string[], quantity: number, kind: "sale" | "sponsor" = "sale", recipient?: string, memo?: string
+): Promise<string | null> {
+  const { error } = await supabase.rpc("po_ship", {
+    p_item_ids: itemIds, p_quantity: quantity, p_kind: kind, p_recipient: recipient ?? null, p_memo: memo ?? null,
+  });
+  return error?.message ?? null;
+}
+
+// 출고 기록 한 줄 취소, 또는 itemId 만 주면 그 주문 줄의 출고 전부 취소
+export async function cancelShipment(opts: { shipmentId?: string; itemId?: string }): Promise<string | null> {
+  const { error } = await supabase.rpc("po_ship_cancel", {
+    p_shipment_id: opts.shipmentId ?? null, p_item_id: opts.itemId ?? null,
+  });
+  return error?.message ?? null;
 }
 
 export type OrderClaimType = "return" | "exchange";

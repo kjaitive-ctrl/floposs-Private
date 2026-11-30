@@ -56,6 +56,8 @@ export const config = {
     "/routines/:path*",
     "/dashboard/:path*",
     "/purchase-order/:path*",
+    "/shipping/:path*",
+    "/accounting/:path*",
     "/trends/:path*",
     "/styling/:path*",
   ],
