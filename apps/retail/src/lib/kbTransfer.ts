@@ -1,8 +1,7 @@
-// 국민은행 대량이체 엑셀 (뼈대) — 주문 탭 입고분을 거래처별로 합쳐 업로드 파일을 만듦.
+// 국민은행 대량이체 엑셀 — 회계 탭 상품매입 칸(그날치)을 거래처별로 한 줄씩 업로드 파일로 만듦 (마이그 251).
 // 양식: 제목줄 없이 1행부터 데이터, A~K 11칸. 은행코드·계좌번호는 텍스트, 금액은 정수.
-// DB 에는 아무것도 기록하지 않음 (송금 여부 관리는 아직 없음).
+// DB 에는 아무것도 기록하지 않음 — 이체 후 통장 숫자와 맞추는 건 사장이 직접 (자동 확정 없음).
 import * as XLSX from "xlsx";
-import type { OrderItem } from "@/lib/purchaseOrder";
 
 // 금융기관 공동코드 (2026-02-26 기준) 중 은행. [코드, 표시 이름, 다른 표기들]
 // 농협은 011/012 둘 다 "농협은행" — 은행 양식의 주요 은행 "농협"은 011 이라 기본은 011.
@@ -45,34 +44,6 @@ const CODE_BY_NAME = new Map<string, string>(
 // 은행명(또는 3자리 코드) → 3자리 코드. 정확히 아는 표기만 — 모르면 null (추측하지 않음).
 export function bankCode(name: string): string | null {
   return CODE_BY_NAME.get(normBank(name)) ?? null;
-}
-
-export interface TransferGroup {
-  supplier: string;
-  lines: number;
-  quantity: number;
-  amount: number;
-  noPrice: number; // 단가 없는 줄 수
-  claims: number;  // 반품·교환 표시된 줄 수 (금액에서 자동으로 빼지 않음)
-}
-
-// 들어온 줄(입고·즉시출고 모두 입고수량이 적힘) 중 이체 건을 거래처별로 합산. 금액 = 단가 × 입고수량.
-export function groupReceived(items: OrderItem[], includeSamples: boolean): TransferGroup[] {
-  const map = new Map<string, TransferGroup>();
-  for (const item of items) {
-    const received = item.received_quantity ?? 0;
-    if (received <= 0 || item.payment_method === "cash") continue;
-    if (item.is_sample_request && !includeSamples) continue;
-    const supplier = (item.supplier_name ?? "").trim() || "미지정";
-    const g = map.get(supplier) ?? { supplier, lines: 0, quantity: 0, amount: 0, noPrice: 0, claims: 0 };
-    g.lines += 1;
-    g.quantity += received;
-    g.amount += (item.unit_price ?? 0) * received;
-    if (!item.unit_price) g.noPrice += 1;
-    if (item.claim_type) g.claims += 1;
-    map.set(supplier, g);
-  }
-  return Array.from(map.values()).sort((a, b) => a.supplier.localeCompare(b.supplier, "ko"));
 }
 
 export interface TransferRow {

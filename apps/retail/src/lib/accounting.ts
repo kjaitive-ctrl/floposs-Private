@@ -5,6 +5,7 @@
 // "후처리"로 처리(이번 라운드 스코프 밖, 입출금 매트릭스가 먼저).
 // [[feedback_retail_browser_supabase_direct]]
 import { supabase } from "@/lib/supabase";
+import { shortSlotLabel } from "@/lib/retailSuppliers";
 
 // 진단용 — 회계 테이블이 실제로 존재/접근 가능한지 가벼운 프로브. 마이그 225 적용 여부 확인용.
 export async function checkAccountingReady(): Promise<string | null> {
@@ -33,7 +34,12 @@ export interface Counterparty {
   bank_name: string | null;
   account_number: string | null;
   memo: string | null;
+  // 마이그 251 — 전화, 도매처면 호수(우리 거래처) 연결, 상품매입 10원 미만 버림
+  phone?: string | null;
+  retail_supplier_id?: string | null;
+  round_down_10?: boolean;
 }
+const CP_COLS = "id, name, account_holder, bank_name, account_number, memo, phone, retail_supplier_id, round_down_10";
 
 export const VAT_TYPES = ["과세", "영세", "면세"] as const;
 export type VatType = (typeof VAT_TYPES)[number];
@@ -47,6 +53,7 @@ export interface CashLineItem {
   memo: string | null;
   vat_type: VatType | null;
   sort_order: number;
+  kind?: "purchase" | null;   // purchase = 입고로 자동 기입되는 상품매입 줄 (마이그 251)
   account?: Pick<Account, "code" | "name" | "gubun"> | null;
   counterparty?: Counterparty | null;
 }
@@ -99,7 +106,7 @@ export async function seedStandardAccounts(tenantId: string): Promise<{ added: n
 // ── 거래처 ──────────────────────────────
 export async function loadCounterparties(tenantId: string): Promise<Counterparty[]> {
   const { data, error } = await supabase.from("counterparties")
-    .select("id, name, account_holder, bank_name, account_number, memo")
+    .select(CP_COLS)
     .eq("tenant_id", tenantId).eq("is_active", true).order("name");
   if (error) { console.error("loadCounterparties:", error); return []; }
   return (data ?? []) as Counterparty[];
@@ -108,14 +115,53 @@ export async function loadCounterparties(tenantId: string): Promise<Counterparty
 export async function addCounterparty(tenantId: string, name: string): Promise<Counterparty | null> {
   const { data, error } = await supabase.from("counterparties")
     .insert({ tenant_id: tenantId, name: name.trim() })
-    .select("id, name, account_holder, bank_name, account_number, memo")
+    .select(CP_COLS)
     .single();
   if (error) { console.error("addCounterparty:", error); return null; }
   return data as Counterparty;
 }
 
-export async function updateCounterparty(id: string, patch: Partial<Omit<Counterparty, "id">>): Promise<void> {
-  await supabase.from("counterparties").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+export async function updateCounterparty(id: string, patch: Partial<Omit<Counterparty, "id">>): Promise<string | null> {
+  const { error } = await supabase.from("counterparties").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) console.error("updateCounterparty:", error);
+  return error?.message ?? null;
+}
+
+// 거래처에 붙은 도매 호수 — "디오트 1층 C 124호" + 매장 전화 (우리 거래처 → 호수·매장). 키 = retail_supplier_id
+export interface CounterpartyPlace { label: string; phone: string | null }
+export async function loadCounterpartyPlaces(retailSupplierIds: string[]): Promise<Map<string, CounterpartyPlace>> {
+  const out = new Map<string, CounterpartyPlace>();
+  const ids = Array.from(new Set(retailSupplierIds.filter(Boolean)));
+  if (ids.length === 0) return out;
+  const { data: rs } = await supabase.from("retail_suppliers").select("id, slot_id, selected_store_id").in("id", ids);
+  const slotIds = (rs ?? []).map(r => r.slot_id).filter(Boolean) as string[];
+  const storeIds = (rs ?? []).map(r => r.selected_store_id).filter(Boolean) as string[];
+  const [slotsRes, storesRes] = await Promise.all([
+    slotIds.length ? supabase.from("slots").select("id, building, floor, section, unit").in("id", slotIds) : null,
+    storeIds.length ? supabase.from("slot_stores").select("id, phone, smartphone").in("id", storeIds) : null,
+  ]);
+  const slotById = new Map((slotsRes?.data ?? []).map(s => [s.id as string, s]));
+  const storeById = new Map((storesRes?.data ?? []).map(s => [s.id as string, s]));
+  for (const r of rs ?? []) {
+    const slot = r.slot_id ? slotById.get(r.slot_id) : undefined;
+    const store = r.selected_store_id ? storeById.get(r.selected_store_id) : undefined;
+    out.set(r.id, {
+      label: slot ? shortSlotLabel(slot) : "",
+      phone: store?.smartphone || store?.phone || null,
+    });
+  }
+  return out;
+}
+
+// 상품매입 칸의 "입고로 계산된 금액" (마이그 251 purchase_cash_calc) — 키는 칸과 같은 "줄id:일"
+export async function loadPurchaseCalc(tenantId: string, fromIso: string, toIso: string): Promise<Map<string, number>> {
+  const { data, error } = await supabase.from("purchase_cash_calc")
+    .select("line_item_id, txn_date, computed_amount")
+    .eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
+  if (error) { console.error("loadPurchaseCalc:", error); return new Map(); }
+  const map = new Map<string, number>();
+  for (const r of data ?? []) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, Number(r.computed_amount));
+  return map;
 }
 
 // 소프트 삭제 — 목록/자동완성에서만 빠짐. 이미 연결된 행의 숫자는 그대로 남음(통장 대조로 나중에 다시 맞춤).
@@ -124,11 +170,11 @@ export async function deactivateCounterparty(id: string): Promise<void> {
 }
 
 // ── 매트릭스 행 (cash_line_items) ──────────────────────────────
-const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order";
+const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order, kind";
 
 export async function loadCashLineItems(tenantId: string): Promise<CashLineItem[]> {
   const { data, error } = await supabase.from("cash_line_items")
-    .select(`${LINE_ITEM_COLS}, account:accounts(code, name, gubun), counterparty:counterparties(id, name, account_holder, bank_name, account_number, memo)`)
+    .select(`${LINE_ITEM_COLS}, account:accounts(code, name, gubun), counterparty:counterparties(${CP_COLS})`)
     .eq("tenant_id", tenantId).eq("is_active", true)
     .order("sort_order").order("created_at");
   if (error) { console.error("loadCashLineItems:", error); return []; }

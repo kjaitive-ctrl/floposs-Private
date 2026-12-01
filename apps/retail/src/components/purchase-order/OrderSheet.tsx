@@ -17,8 +17,9 @@ import { copyOrderImage, renderOrderImage, type OrderImageRow } from "@/lib/orde
 import ProductPickerCombobox from "@/components/purchase-order/ProductPickerCombobox";
 import SuggestInput from "@/components/purchase-order/SuggestInput";
 import ZigzagImportModal from "@/components/purchase-order/ZigzagImportModal";
-import BulkTransferModal from "@/components/purchase-order/BulkTransferModal";
 import { rememberZigzagNo } from "@/lib/zigzagImport";
+import { loadCounterparties } from "@/lib/accounting";
+
 import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, shipItems, cancelShipment,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, deleteOrderItem, moveOrderItemToToday,
@@ -73,6 +74,8 @@ function focusCell(id: string) {
 
 export default function OrderSheet({ tenantId }: { tenantId: string }) {
   const [products, setProducts] = useState<OrderProduct[]>([]);
+  // 회계 거래처 이름 (마이그 251) — 주문서 거래처 칸 후보. 새 이름을 적으면 DB 가 거래처를 만듦.
+  const [counterpartyNames, setCounterpartyNames] = useState<string[]>([]);
   const [items, setItems] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -93,8 +96,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | null>(null);
   // 지그재그 주문 엑셀 가져오기 (마이그 246)
   const [zigzagOpen, setZigzagOpen] = useState(false);
-  // 국민은행 대량이체 엑셀 (뼈대)
-  const [transferOpen, setTransferOpen] = useState(false);
   const zigzagOrderNos = useMemo(
     () => new Set(items.flatMap(item => item.zigzag_order_nos ?? [])),
     [items]
@@ -102,12 +103,14 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const [prods, its, tenantRes] = await Promise.all([
+    const [prods, its, tenantRes, cps] = await Promise.all([
       loadOrderProducts(tenantId),
       loadOrderItems(tenantId),
       supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
+      loadCounterparties(tenantId),
     ]);
     setProducts(prods);
+    setCounterpartyNames(cps.map(c => c.name));
     setItems(its.filter(hasContent));
     setStoreName(tenantRes.data?.store_name ?? "");
     setCompanyName(tenantRes.data?.company_name ?? "");
@@ -437,13 +440,13 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     updateOrderItem(item.id, { quantity: item.quantity ?? 0 });
   }
 
-  // 거래처 칸 후보 — 상품에 적힌 거래처 + 지금까지 주문에 쓴 거래처
+  // 거래처 칸 후보 — 회계 거래처 목록 + 상품에 적힌 거래처 + 지금까지 주문에 쓴 거래처
   const supplierOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(counterpartyNames.map(n => n.trim()).filter(Boolean));
     for (const p of products) if (p.wholesale_supplier?.trim()) set.add(p.wholesale_supplier.trim());
     for (const i of items) if (i.supplier_name?.trim()) set.add(i.supplier_name.trim());
     return Array.from(set).sort((a, b) => a.localeCompare(b, "ko"));
-  }, [products, items]);
+  }, [products, items, counterpartyNames]);
 
   const stockItems = useMemo(() => items.filter(item => stockOf(item) > 0), [items]);
   const stockTotal = stockItems.reduce((sum, item) => sum + stockOf(item), 0);
@@ -898,11 +901,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             className={ws.btnBar + tone.normal}>
             지그재그 엑셀
           </button>
-          <button type="button" onClick={() => setTransferOpen(true)}
-            title="입고·즉시출고된 이체 주문을 거래처별로 합쳐 국민은행 대량이체 엑셀을 만듭니다"
+          <Link href="/accounting"
+            title="입고된 물건값은 회계 탭 출금의 상품매입에 쌓입니다 — 날짜 위 [엑셀]로 그날 대량이체 파일"
             className={ws.btnBar + tone.normal}>
-            대량이체 엑셀
-          </button>
+            이체 (회계) →
+          </Link>
         </div>
       </div>
       {/* 알림 줄 — 높이를 미리 잡아 둬서 글이 떠도 표가 밀리지 않음 */}
@@ -1020,10 +1023,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             </tbody>
           </table>
         </div>
-      )}
-      {transferOpen && (
-        <BulkTransferModal tenantId={tenantId} items={items} initialDate={selectedDate} orderDate={kstDate}
-          senderName={storeName || companyName} onClose={() => setTransferOpen(false)} />
       )}
       {zigzagOpen && (
         <ZigzagImportModal tenantId={tenantId} existingOrderNos={zigzagOrderNos}

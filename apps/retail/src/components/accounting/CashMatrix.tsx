@@ -8,6 +8,8 @@
 // IME 이슈 회피) + 월 무관 영속(이월). 마이그 225.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { styles } from "@/common/styles";
+import { supabase } from "@/lib/supabase";
+import { bankCode, downloadTransferFile, type TransferRow } from "@/lib/kbTransfer";
 import { formatComma, parseDigits, parseSignedDigits } from "@/lib/format";
 import { useRowAutosave } from "@/lib/useRowAutosave";
 import { useCellNavigation } from "@/lib/useCellNavigation";
@@ -18,6 +20,7 @@ import {
   loadAccounts, loadCounterparties, loadCashLineItems, loadCashEntries, setCashEntry,
   addBlankLineItems, updateCashLineItem, deactivateCashLineItem, updateCounterparty, deactivateCounterparty,
   loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
+  loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
 
@@ -65,6 +68,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [anchorAmount, setAnchorAmount] = useState("");
   const [tableErr, setTableErr] = useState<string | null>(null);
   const [cpPanelOpen, setCpPanelOpen] = useState(false);
+  const [cpOnlyNoAccount, setCpOnlyNoAccount] = useState(false);
+  // 상품매입(마이그 251) — 입고로 계산된 금액, 거래처 호수, 묶음 펼침
+  const [calc, setCalc] = useState<Map<string, number>>(new Map());
+  const [places, setPlaces] = useState<Map<string, CounterpartyPlace>>(new Map());
+  const [purchaseOpen, setPurchaseOpen] = useState(false);
+  const [storeName, setStoreName] = useState("");
+  const [excelMsg, setExcelMsg] = useState<{ text: string; error?: boolean } | null>(null);
 
   const itemsRef = useRef<CashLineItem[]>([]);
   useEffect(() => { itemsRef.current = items; }, [items]);
@@ -78,16 +88,21 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const probe = await checkAccountingReady();
     setTableErr(probe);
     if (probe) { setLoading(false); return; }
-    const [accs, cps, list, cells, balAnchor] = await Promise.all([
+    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes] = await Promise.all([
       loadAccounts(tenantId),
       loadCounterparties(tenantId),
       loadCashLineItems(tenantId),
       loadCashEntries(tenantId, fromIso, toIso),
       loadCashBalanceAnchor(tenantId),
+      loadPurchaseCalc(tenantId, fromIso, toIso),
+      supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
     ]);
     setAccounts(accs);
     setCounterparties(cps);
     setItems(list);
+    setCalc(calcMap);
+    setStoreName(tenantRes.data?.store_name || tenantRes.data?.company_name || "");
+    setPlaces(await loadCounterpartyPlaces(cps.map(c => c.retail_supplier_id ?? "").filter(Boolean)));
     const vals: Record<string, string> = {};
     for (const [key, amount] of cells) vals[key] = String(amount);
     setCellValues(vals);
@@ -137,8 +152,9 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   // 화면에 보이는 순서(입금 섹션 전체 → 출금 섹션 전체)와 반드시 일치해야 위/아래 화살표가 맞는 행으로 감.
   const navRows = useMemo(() => [
     ...items.filter(i => i.direction === "in"),
-    ...items.filter(i => i.direction === "out"),
-  ].map(i => ({ _key: i.id })), [items]);
+    ...(purchaseOpen ? items.filter(i => i.direction === "out" && i.kind === "purchase") : []),
+    ...items.filter(i => i.direction === "out" && i.kind !== "purchase"),
+  ].map(i => ({ _key: i.id })), [items, purchaseOpen]);
   const rowsRefForNav = useRef(navRows);
   useEffect(() => { rowsRefForNav.current = navRows; }, [navRows]);
   const handleNav = useCellNavigation({ rowsRef: rowsRefForNav, cellIdPrefix: "cmcell" });
@@ -186,7 +202,15 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     setItems(prev => prev.filter(i => i.id !== item.id));
   }
 
-  function saveCounterpartyMaster(cp: Counterparty, field: keyof Omit<Counterparty, "id">, value: string) {
+  // 10원 미만 버림 — 바꾸면 DB 가 이 거래처 상품매입 계산 금액을 다시 맞춤(손으로 고친 칸은 그대로)
+  async function saveRoundDown(cp: Counterparty, on: boolean) {
+    setCounterparties(prev => prev.map(c => c.id === cp.id ? { ...c, round_down_10: on } : c));
+    const err = await updateCounterparty(cp.id, { round_down_10: on });
+    if (err) { setExcelMsg({ text: `10원 버림 저장 실패: ${err}`, error: true }); return; }
+    loadAll();
+  }
+
+  function saveCounterpartyMaster(cp: Counterparty, field: "name" | "account_holder" | "bank_name" | "account_number" | "phone" | "memo", value: string) {
     const patch = { [field]: value || null };
     setCounterparties(prev => prev.map(c => c.id === cp.id ? { ...c, ...patch } : c));
     // 이미 이 거래처를 물고 있는 행들도 화면에 바로 반영
@@ -233,7 +257,46 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const monthEndClosing = openingBalance === null ? null : dailyClosing[days[days.length - 1]];
 
   const inItems = items.filter(i => i.direction === "in");
-  const outItems = items.filter(i => i.direction === "out");
+  const outItems = items.filter(i => i.direction === "out" && i.kind !== "purchase");
+  const purchaseItems = items
+    .filter(i => i.direction === "out" && i.kind === "purchase")
+    .sort((a, b) => (a.counterparty?.name ?? "").localeCompare(b.counterparty?.name ?? "", "ko"));
+  const purchaseDayTotal = (d: number) => purchaseItems.reduce((s, i) => s + Number(cellValues[`${i.id}:${d}`] || 0), 0);
+  // 칸 금액이 입고로 계산된 금액과 다른지 (사장이 옮기거나 차감한 칸)
+  function purchaseDiff(itemId: string, d: number): number | null {
+    const key = `${itemId}:${d}`;
+    const expected = calc.get(key) ?? 0;
+    const actual = Number(cellValues[key] || 0);
+    return expected === actual ? null : expected;
+  }
+  const purchaseDayHasDiff = (d: number) => purchaseItems.some(i => purchaseDiff(i.id, d) !== null);
+
+  // 날짜 위 [엑셀] — 그날 상품매입 칸 그대로 국민은행 대량이체 파일. 아무것도 확정·기록하지 않음.
+  function handleExcel(d: number) {
+    const rows: TransferRow[] = [];
+    const skipped: string[] = [];
+    for (const item of purchaseItems) {
+      const amount = Number(cellValues[`${item.id}:${d}`] || 0);
+      if (amount <= 0) continue;
+      const cp = item.counterparty;
+      const code = cp?.bank_name ? bankCode(cp.bank_name) : null;
+      if (!cp || !code || !cp.account_number || !cp.account_holder) {
+        skipped.push(`${cp?.name ?? "(거래처 없음)"} ${formatComma(amount)}원`);
+        continue;
+      }
+      rows.push({ code, account: cp.account_number, amount, holder: cp.account_holder, receiverMemo: storeName, senderMemo: cp.name });
+    }
+    const date = dateForDay(d);
+    if (rows.length > 0) downloadTransferFile(rows, date);
+    const total = rows.reduce((s, r) => s + r.amount, 0);
+    setExcelMsg(rows.length === 0 && skipped.length === 0
+      ? { text: `${d}일 상품매입이 없습니다`, error: true }
+      : {
+          text: `${d}일 대량이체 ${rows.length}건 ${formatComma(total)}원`
+            + (skipped.length ? ` · 계좌 정보가 없어 빠짐: ${skipped.join(", ")} (거래처 관리에서 채워 주세요)` : ""),
+          error: skipped.length > 0,
+        });
+  }
 
   function renderItemRow(item: CashLineItem) {
     return (
@@ -242,12 +305,20 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           <button type="button" onClick={() => handleRemoveItem(item)} className="text-gray-300 hover:text-red-600" title="이 행 삭제">×</button>
         </td>
         <td style={frozenStyle(1)} className="bg-white border-b border-gray-100 px-1">
-          <input
-            id={`cmcell-${item.id}-memo`}
-            defaultValue={item.memo ?? ""} placeholder="적요(거래 성격)"
-            onBlur={e => saveTextField(item, "memo", e.target.value)}
-            onKeyDown={e => handleNav(e, item.id, "memo")}
-            className={styles.gridInput} />
+          {item.kind === "purchase" ? (
+            // 상품매입 줄 — 적요 대신 도매 호수 (입고로 자동 기입되는 줄)
+            <div className="px-2 text-[11px] text-gray-600 truncate"
+              title={item.counterparty?.retail_supplier_id ? places.get(item.counterparty.retail_supplier_id)?.label : "호수 연결 없음"}>
+              {(item.counterparty?.retail_supplier_id && places.get(item.counterparty.retail_supplier_id)?.label) || "상품매입"}
+            </div>
+          ) : (
+            <input
+              id={`cmcell-${item.id}-memo`}
+              defaultValue={item.memo ?? ""} placeholder="적요(거래 성격)"
+              onBlur={e => saveTextField(item, "memo", e.target.value)}
+              onKeyDown={e => handleNav(e, item.id, "memo")}
+              className={styles.gridInput} />
+          )}
         </td>
         <td style={frozenStyle(2)} className="bg-white border-b border-gray-100 px-1">
           <CounterpartyCombobox
@@ -311,6 +382,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         </td>
         {days.map(d => {
           const key = `${item.id}:${d}`;
+          // 상품매입 칸이 입고 금액과 다르면 주황 테두리 + 입고 금액 안내 (덮어쓰지 않음)
+          const diff = item.kind === "purchase" ? purchaseDiff(item.id, d) : null;
           return (
             <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-b border-l border-gray-100 p-0.5">
               <input
@@ -318,7 +391,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 value={formatComma(cellValues[key] ?? "")}
                 onChange={e => updateCell(item.id, d, e.target.value)}
                 onKeyDown={e => handleNav(e, item.id, String(d))}
-                className={styles.gridInput + " text-right" + (saveState[key] === "saving" ? " bg-gray-100" : saveState[key] === "error" ? " ring-1 ring-red-400" : "")}
+                title={diff !== null ? `입고 금액과 다름 — 입고로 계산된 금액 ${formatComma(diff)}원` : undefined}
+                className={styles.gridInput + " text-right" + (saveState[key] === "saving" ? " bg-gray-100" : saveState[key] === "error" ? " ring-1 ring-red-400" : diff !== null ? " ring-1 ring-orange-400 bg-orange-50" : "")}
               />
             </td>
           );
@@ -368,7 +442,14 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       )}
       {cpPanelOpen && (
         <div className={styles.cardSm + " mb-3"}>
-          <div className={styles.sectionLabel}>거래처 관리 ({counterparties.length})</div>
+          <div className="flex items-center gap-3 mb-1">
+            <div className={styles.sectionLabel}>거래처 관리 ({counterparties.length})</div>
+            <label className="flex items-center gap-1 text-xs text-gray-700">
+              <input type="checkbox" checked={cpOnlyNoAccount} onChange={e => setCpOnlyNoAccount(e.target.checked)} />
+              계좌 정보 빠진 곳만 ({counterparties.filter(c => !c.account_number || !c.account_holder || !c.bank_name).length})
+            </label>
+            <span className="text-xs text-gray-500">이름만으로도 등록됩니다 (도매처가 아니어도). 주문서 거래처 칸에 새 이름을 적으면 여기 자동으로 생겨요.</span>
+          </div>
           {counterparties.length === 0 ? (
             <div className="text-xs text-gray-400">아직 거래처가 없어요.</div>
           ) : (
@@ -376,35 +457,60 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               <thead>
                 <tr>
                   <th className={styles.thLeft}>이름</th>
+                  <th className={styles.thLeft}>호수 (도매처)</th>
+                  <th className={styles.th}>전화</th>
                   <th className={styles.th}>예금주</th>
                   <th className={styles.th}>은행</th>
                   <th className={styles.th}>계좌번호</th>
+                  <th className={styles.th} title="상품매입 금액의 10원 미만 버림 (예: 27001 → 27000)">10원 버림</th>
                   <th className={styles.th}></th>
                 </tr>
               </thead>
               <tbody>
-                {counterparties.map(cp => (
+                {counterparties
+                  .filter(cp => !cpOnlyNoAccount || !cp.account_number || !cp.account_holder || !cp.bank_name)
+                  .map(cp => {
+                  const place = cp.retail_supplier_id ? places.get(cp.retail_supplier_id) : undefined;
+                  const badBank = !!cp.bank_name && !bankCode(cp.bank_name);
+                  return (
                   <tr key={cp.id} className={styles.tr}>
                     <td className={styles.tdText}>
                       <input defaultValue={cp.name} onBlur={e => saveCounterpartyMaster(cp, "name", e.target.value)} className={styles.gridInput} />
+                    </td>
+                    <td className={styles.tdText + " text-gray-600 whitespace-nowrap"}>{place?.label || <span className="text-gray-400">-</span>}</td>
+                    <td className={styles.tdText}>
+                      <input defaultValue={cp.phone ?? ""} placeholder={place?.phone ?? ""} onBlur={e => saveCounterpartyMaster(cp, "phone", e.target.value)} className={styles.gridInput} />
                     </td>
                     <td className={styles.tdText}>
                       <input defaultValue={cp.account_holder ?? ""} onBlur={e => saveCounterpartyMaster(cp, "account_holder", e.target.value)} className={styles.gridInput} />
                     </td>
                     <td className={styles.tdText}>
-                      <input defaultValue={cp.bank_name ?? ""} onBlur={e => saveCounterpartyMaster(cp, "bank_name", e.target.value)} className={styles.gridInput} />
+                      <input defaultValue={cp.bank_name ?? ""} onBlur={e => saveCounterpartyMaster(cp, "bank_name", e.target.value)}
+                        title={badBank ? "은행 이름을 알아볼 수 없어 대량이체 엑셀에서 빠집니다 (예: 국민, 신한, 우리, 하나, 농협, 기업)" : undefined}
+                        className={styles.gridInput + (badBank ? " ring-1 ring-red-400" : "")} />
                     </td>
                     <td className={styles.tdText}>
                       <input defaultValue={cp.account_number ?? ""} onBlur={e => saveCounterpartyMaster(cp, "account_number", e.target.value)} className={styles.gridInput} />
                     </td>
                     <td className={styles.tdCenter}>
+                      <input type="checkbox" checked={!!cp.round_down_10} onChange={e => saveRoundDown(cp, e.target.checked)} />
+                    </td>
+                    <td className={styles.tdCenter}>
                       <button type="button" onClick={() => handleRemoveCounterparty(cp)} className="text-gray-400 hover:text-red-600">삭제</button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
+
               </tbody>
             </table>
           )}
+        </div>
+      )}
+      {excelMsg && (
+        <div className={(excelMsg.error ? styles.msgWarn : styles.msgOk) + " mb-3 flex items-start gap-2"}>
+          <span className="flex-1">{excelMsg.text}</span>
+          <button type="button" onClick={() => setExcelMsg(null)} className="text-gray-500 hover:text-black">닫기</button>
         </div>
       )}
       {tableErr && (
@@ -426,7 +532,18 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 {FROZEN.map((c, i) => (
                   <th key={c.key} style={frozenStyle(i)} className={(i === 0 ? styles.thLeft : styles.th) + " bg-gray-50"}>{c.label}</th>
                 ))}
-                {days.map(d => <th key={d} style={{ width: DAY_W, minWidth: DAY_W }} className={styles.th + " border-l border-gray-200"}>{d}</th>)}
+                {days.map(d => (
+                  <th key={d} style={{ width: DAY_W, minWidth: DAY_W }} className={styles.th + " border-l border-gray-200"}>
+                    <div>{d}</div>
+                    {purchaseDayTotal(d) > 0 && (
+                      <button type="button" onClick={() => handleExcel(d)}
+                        title={`${d}일 상품매입 칸 그대로 국민은행 대량이체 엑셀 (아무것도 확정하지 않음)`}
+                        className="mt-0.5 px-1 text-[10px] leading-4 rounded border border-emerald-600 text-emerald-700 bg-white hover:bg-emerald-50">
+                        엑셀
+                      </button>
+                    )}
+                  </th>
+                ))}
                 <th className={styles.th + " w-6"}></th>
               </tr>
             </thead>
@@ -465,6 +582,30 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                   className="bg-gray-50 px-2 py-1 text-sm font-bold text-red-700">출금</td>
                 <td colSpan={days.length + 1}></td>
               </tr>
+              {/* 상품매입 — 입고로 자동 기입. 평소엔 접어서 날짜별 합계 한 줄만 */}
+              {purchaseItems.length > 0 && (
+                <tr className="bg-amber-50/60 border-b border-gray-200">
+                  <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
+                    className="bg-amber-50 px-2 py-1">
+                    <button type="button" onClick={() => setPurchaseOpen(o => !o)} aria-expanded={purchaseOpen}
+                      className="text-xs font-bold text-black hover:underline">
+                      {purchaseOpen ? "▼" : "▶"} 상품매입 <span className="font-normal text-gray-600">거래처 {purchaseItems.length}곳 · 입고하면 자동으로 쌓임</span>
+                    </button>
+                  </td>
+                  <td style={frozenStyle(TOTAL_IDX)} className="bg-amber-50 text-right px-2 font-bold text-black">
+                    {formatComma(days.reduce((s, d) => s + purchaseDayTotal(d), 0))}
+                  </td>
+                  {days.map(d => (
+                    <td key={d} style={{ width: DAY_W, minWidth: DAY_W }}
+                      title={purchaseDayHasDiff(d) ? "입고 금액과 다른 칸이 있음 — 펼쳐서 주황 칸 확인" : undefined}
+                      className={"border-l border-gray-200 text-right px-1 font-medium " + (purchaseDayHasDiff(d) ? "text-orange-700" : "text-black")}>
+                      {purchaseDayTotal(d) ? formatComma(purchaseDayTotal(d)) : ""}{purchaseDayHasDiff(d) ? " •" : ""}
+                    </td>
+                  ))}
+                  <td></td>
+                </tr>
+              )}
+              {purchaseOpen && purchaseItems.map(renderItemRow)}
               {outItems.map(renderItemRow)}
               {renderAddRowsButton("out")}
               <tr className="border-t border-gray-200 bg-gray-50">
