@@ -23,7 +23,7 @@ import {
   loadPurchaseSyncFrom, setPurchaseSyncFrom,
   loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace, loadCashForecasts, setCashForecast,
   type ForecastLine, loadForecastLines, addForecastLine, updateForecastLine,
-  type CashGroup, type CashGroupKey, loadCashGroups,
+  type CashGroup, type CashGroupKey, loadCashGroups, moveCashLines,
   type BankAccount, loadBankAccounts, createBankAccount, loadDayCloses, setDayClosed,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
@@ -33,7 +33,7 @@ import { todayKst } from "@/lib/kst";
 // 부가세는 계정 바로 다음 — 이 행에서 나가는 전표가 3줄(공급가/세액)로
 // 쪼개질지를 정하는 태그라 계정과 붙어있는 게 자연스러움.
 const FROZEN = [
-  { key: "action", label: "관리", width: 40 },
+  { key: "action", label: "관리", width: 56 },
   { key: "memo", label: "적요", width: 130 },
   { key: "name", label: "거래처", width: 120 },
   { key: "holder", label: "예금주", width: 80 },
@@ -165,6 +165,9 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }, [loading, bankId]);
   const [storeName, setStoreName] = useState("");
   const [excelMsg, setExcelMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  // 줄 끌어다 놓기 — 같은 묶음 안 순서 / 다른 묶음 머리줄에 놓으면 그 묶음으로 (상품매입 줄·묶음은 제외)
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<{ id: string; after: boolean } | { groupId: string } | null>(null);
 
   const itemsRef = useRef<CashLineItem[]>([]);
   useEffect(() => { itemsRef.current = items; }, [items]);
@@ -595,12 +598,70 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         });
   }
 
+  // 줄 옮기기 — toId 앞/뒤로 (toId 없으면 그 묶음 맨 뒤). 다른 묶음이면 group_id 도 바꿈. 바뀐 줄만 저장, 실패하면 다시 불러옴
+  async function moveLine(fromId: string, toGroupId: string, toId: string | null, after: boolean) {
+    const moving = items.find(i => i.id === fromId);
+    const target = groupList.find(g => g.id === toGroupId);
+    if (!moving || !target || target.system_key === "purchase" || moving.kind === "purchase") return;
+    if (target.direction !== moving.direction || target.id.startsWith("sys:")) return;
+    if (toId === fromId) return;
+    const groupRows = itemsOfGroup(target).filter(i => i.id !== fromId);
+    const at = toId ? groupRows.findIndex(i => i.id === toId) + (after ? 1 : 0) : groupRows.length;
+    if (toId && at < 0) return;
+    const ordered = [...groupRows.slice(0, at), moving, ...groupRows.slice(at)];
+    // 그 묶음 줄들이 원래 갖던 순서값(+ 옮기는 줄 값)을 새 순서대로 다시 나눠 줌 — 다른 묶음 줄은 안 건드림
+    const values = [...groupRows.map(i => i.sort_order ?? 0), moving.sort_order ?? 0].sort((a, b) => a - b);
+    for (let i = 1; i < values.length; i++) if (values[i] <= values[i - 1]) values[i] = values[i - 1] + 1;
+    const changes: { id: string; sort_order: number; group_id?: string }[] = [];
+    ordered.forEach((it, i) => {
+      const moveGroup = it.id === fromId && groupIdOf(it) !== toGroupId;
+      if (it.sort_order !== values[i] || moveGroup) changes.push({ id: it.id, sort_order: values[i], ...(moveGroup ? { group_id: toGroupId } : {}) });
+    });
+    if (changes.length === 0) return;
+    const byId = new Map(changes.map(c => [c.id, c]));
+    setItems(prev => prev
+      .map(i => byId.has(i.id) ? { ...i, sort_order: byId.get(i.id)!.sort_order, ...(byId.get(i.id)!.group_id ? { group_id: byId.get(i.id)!.group_id } : {}) } : i)
+      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)));
+    toggleGroup(toGroupId, target.system_key, true);
+    const err = await moveCashLines(changes);
+    if (err) { setExcelMsg({ text: `줄 옮기기 실패 (다시 불러옴): ${err}`, error: true }); loadAll(); }
+  }
+
   function renderItemRow(item: CashLineItem) {
     // 지운 줄인데 이 달에 숫자가 있는 줄 — 잔액에 들어가니 보이게 두되 회색·읽기 전용
     const removed = item.is_active === false;
+    const draggable = !removed && item.kind !== "purchase";
+    const dragging = dragId ? items.find(i => i.id === dragId) : null;
+    const dropHere = dropAt && "id" in dropAt && dropAt.id === item.id && dragId !== item.id;
     return (
-      <tr key={item.id} className={styles.tr + (removed ? " opacity-60" : "")}>
-        <td style={frozenStyle("action")} className="bg-white border-b border-gray-100 text-center">
+      <tr key={item.id}
+        onDragOver={e => {
+          if (!dragging || !draggable || dragging.direction !== item.direction) return;
+          e.preventDefault();
+          const r = e.currentTarget.getBoundingClientRect();
+          const after = e.clientY > r.top + r.height / 2;
+          if (!(dropAt && "id" in dropAt && dropAt.id === item.id && dropAt.after === after)) setDropAt({ id: item.id, after });
+        }}
+        onDrop={e => {
+          e.preventDefault();
+          if (dragId && dropAt && "id" in dropAt && dropAt.id === item.id) moveLine(dragId, groupIdOf(item), item.id, dropAt.after);
+          setDragId(null); setDropAt(null);
+        }}
+        className={styles.tr + (removed ? " opacity-60" : "") + (dragId === item.id ? " opacity-40" : "")
+          + (dropHere ? (("after" in dropAt! && dropAt.after) ? " shadow-[inset_0_-2px_0_0_#000]" : " shadow-[inset_0_2px_0_0_#000]") : "")}>
+        <td style={frozenStyle("action")} className="bg-white border-b border-gray-100 text-center whitespace-nowrap">
+          {draggable && (
+            <span draggable title="끌어서 순서 바꾸기 · 다른 묶음 머리줄에 놓으면 그 묶음으로"
+              onDragStart={e => {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", item.id);
+                const tr = e.currentTarget.closest("tr");
+                if (tr) e.dataTransfer.setDragImage(tr, 10, 10);
+                setDragId(item.id);
+              }}
+              onDragEnd={() => { setDragId(null); setDropAt(null); }}
+              className="inline-block w-4 mr-0.5 text-base leading-none text-gray-400 hover:text-black cursor-grab active:cursor-grabbing select-none align-middle">⠿</span>
+          )}
           {removed ? (
             <span className="text-[10px] text-gray-500" title="지운 줄 — 이 달 숫자가 있어서 보임. 숫자를 비우면 다음부터 안 보여요">지운 줄</span>
           ) : (
@@ -733,7 +794,21 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           const headBg = purchase ? "bg-amber-50" : "bg-gray-100";
           return (
             <Fragment key={g.id}>
-              <tr className={headBg + " border-b border-gray-200"}>
+              <tr
+                // 다른 묶음 줄을 머리줄에 놓으면 이 묶음 맨 뒤로 (같은 입금/출금 안에서만, 상품매입 제외)
+                onDragOver={e => {
+                  const dragging = dragId ? items.find(i => i.id === dragId) : null;
+                  if (!dragging || purchase || g.direction !== dragging.direction || g.id.startsWith("sys:")) return;
+                  e.preventDefault();
+                  if (!(dropAt && "groupId" in dropAt && dropAt.groupId === g.id)) setDropAt({ groupId: g.id });
+                }}
+                onDrop={e => {
+                  e.preventDefault();
+                  if (dragId && dropAt && "groupId" in dropAt && dropAt.groupId === g.id) moveLine(dragId, g.id, null, true);
+                  setDragId(null); setDropAt(null);
+                }}
+                className={headBg + " border-b border-gray-200"
+                  + (dropAt && "groupId" in dropAt && dropAt.groupId === g.id ? " outline outline-2 -outline-offset-2 outline-black" : "")}>
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX} className={headBg + " px-2 py-1"}>
                   <button type="button" onClick={() => toggleGroup(g.id, g.system_key)} aria-expanded={open}
                     className="text-xs font-bold text-black hover:underline">

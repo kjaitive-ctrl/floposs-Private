@@ -360,6 +360,14 @@ export async function updateCashLineItem(id: string, patch: Partial<AddLineItemI
   return error?.message ?? null;
 }
 
+// 줄 순서 바꾸기·다른 묶음으로 옮기기 (끌어다 놓기) — 바뀐 줄만 저장. 하나라도 실패하면 오류 문구
+export async function moveCashLines(changes: { id: string; sort_order: number; group_id?: string }[]): Promise<string | null> {
+  const now = new Date().toISOString();
+  const results = await Promise.all(changes.map(c => supabase.from("cash_line_items")
+    .update({ sort_order: c.sort_order, ...(c.group_id ? { group_id: c.group_id } : {}), updated_at: now }).eq("id", c.id)));
+  return results.find(r => r.error)?.error?.message ?? null;
+}
+
 // 소프트 삭제 — 목록에서만 빠짐. 행은 월과 무관하게 영속(이월)이라 완전 삭제하면
 // 이 항목에 걸린 과거 달 cash_entries/전표까지 FK CASCADE 로 같이 사라짐.
 export async function deactivateCashLineItem(id: string): Promise<string | null> {
