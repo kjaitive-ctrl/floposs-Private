@@ -1,6 +1,7 @@
 // 출고·반품 화면 데이터 (마이그 249) — browser-direct. [[feedback_retail_browser_supabase_direct]]
 // 수량 변경(출고·반품 수거)은 전부 DB 함수 — 기록 표와 주문 줄 누적 수량이 같이 바뀜.
 import { supabase } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetchAll";
 import { type OrderItem, stockOf } from "@/lib/purchaseOrder";
 
 // 같은 상품·옵션의 주문 줄들을 한 줄로 (여러 날 주문해도 출고는 상품 기준)
@@ -66,11 +67,11 @@ export interface ShipmentRow {
 }
 
 export async function loadShipments(tenantId: string, fromIso: string): Promise<{ list: ShipmentRow[]; error: string | null }> {
-  const { data, error } = await supabase.from("po_shipments")
+  const { rows, error } = await fetchAllRows<ShipmentRow>(() => supabase.from("po_shipments")
     .select("id, item_id, quantity, kind, recipient, memo, shipped_at, cancelled_at")
     .eq("tenant_id", tenantId).gte("shipped_at", fromIso)
-    .order("shipped_at", { ascending: false }).limit(1000);
-  return { list: (data ?? []) as ShipmentRow[], error: error?.message ?? null };
+    .order("shipped_at", { ascending: false }).order("id"));
+  return { list: rows, error };
 }
 
 // ── 고객 반품·교환 ──
@@ -86,11 +87,11 @@ export interface ClaimRow {
 }
 
 export async function loadClaims(tenantId: string): Promise<{ list: ClaimRow[]; error: string | null }> {
-  const { data, error } = await supabase.from("po_customer_claims")
+  const { rows, error } = await fetchAllRows<ClaimRow>(() => supabase.from("po_customer_claims")
     .select("id, item_id, claim_type, quantity, status, memo, requested_at, collected_at")
     .eq("tenant_id", tenantId).neq("status", "cancelled")
-    .order("requested_at", { ascending: false }).limit(1000);
-  return { list: (data ?? []) as ClaimRow[], error: error?.message ?? null };
+    .order("requested_at", { ascending: false }).order("id"));
+  return { list: rows, error };
 }
 
 export async function createClaim(itemIds: string[], type: "return" | "exchange", quantity: number, memo?: string): Promise<string | null> {

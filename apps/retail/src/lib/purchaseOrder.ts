@@ -3,6 +3,7 @@
 // 채워지는 스냅샷 — 라이브 조인이 아니라서 product 가 나중에 바뀌어도
 // 이미 적어둔 행은 그대로 남음.
 import { supabase } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetchAll";
 
 export interface OrderProductVariant {
   id: string;
@@ -26,14 +27,17 @@ export function variantLabel(v: OrderProductVariant): string {
   return [v.color, v.size, v.option3].filter(Boolean).join(" / ");
 }
 
+// 상품이 1000개를 넘어도 다 받음 (fetchAllRows)
 export async function loadOrderProducts(tenantId: string): Promise<OrderProduct[]> {
-  const { data, error } = await supabase
+  type Row = { id: string; consumer_name: string | null; wholesale_name: string | null; wholesale_supplier: string | null; wholesale_price: number | null; wholesale_discount_price: number | null; wholesale_price_current: number | null; sold_out: boolean | null; product_variants: (OrderProductVariant & { is_active: boolean | null })[] | null };
+  const { rows: data, error } = await fetchAllRows<Row>(() => supabase
     .from("products")
     .select("id, consumer_name, wholesale_name, wholesale_supplier, wholesale_price, wholesale_discount_price, wholesale_price_current, sold_out, product_variants(id, color, size, option3, is_active)")
     .eq("tenant_id", tenantId)
-    .eq("is_active", true);
+    .eq("is_active", true)
+    .order("id"));
   if (error) { console.error("loadOrderProducts:", error); return []; }
-  return (data ?? []).map(p => {
+  return data.map(p => {
     const cur = p.wholesale_price_current == null ? null : Number(p.wholesale_price_current);
     const disc = p.wholesale_discount_price == null ? null : Number(p.wholesale_discount_price);
     const price = Number(p.wholesale_price ?? 0);
@@ -115,13 +119,14 @@ export async function cancelShipment(opts: { shipmentId?: string; itemId?: strin
 
 export type OrderClaimType = "return" | "exchange";
 
+// 주문 줄이 1000개를 넘어도 다 받음 — 보유·입고 대기 계산이 잘리면 안 됨
 export async function loadOrderItems(tenantId: string): Promise<OrderItem[]> {
-  const { data, error } = await supabase.from("purchase_order_items")
+  const { rows, error } = await fetchAllRows<OrderItem>(() => supabase.from("purchase_order_items")
     .select("*")
     .eq("tenant_id", tenantId)
-    .order("sort_order").order("created_at");
+    .order("sort_order").order("created_at").order("id"));
   if (error) { console.error("loadOrderItems:", error); return []; }
-  return (data ?? []) as OrderItem[];
+  return rows;
 }
 
 export type OrderItemPatch = Partial<Omit<OrderItem, "id" | "sort_order" | "created_at">>;
