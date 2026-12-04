@@ -860,7 +860,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     return (
       <tr>
         <td colSpan={COLS.length + days.length + 1} className="px-2 py-1.5 bg-white">
-          <div className="flex items-center gap-2">
+          {/* 옆으로 넘겨도 버튼이 왼쪽에 붙어 보이게 (sticky) */}
+          <div className="sticky left-2 z-[1] inline-flex items-center gap-2">
             <button type="button" onClick={() => handleAddRows(g)} disabled={addingRows === g.id} className={styles.btnSmallGhost}>
               {addingRows === g.id ? "추가 중…" : g.system_key === "purchase" ? "+ 상품매입 3줄 추가" : `+ ${g.name} 5줄 추가`}
             </button>
