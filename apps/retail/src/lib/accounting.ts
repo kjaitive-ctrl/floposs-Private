@@ -223,7 +223,8 @@ export async function loadDayCloses(bankId: string, fromIso: string, toIso: stri
 }
 export async function setDayClosed(tenantId: string, bankId: string, txnDate: string, closed: boolean): Promise<string | null> {
   const { error } = closed
-    ? await supabase.from("cash_day_closes").insert({ tenant_id: tenantId, bank_account_id: bankId, txn_date: txnDate })
+    // 이미 확정된 날을 또 눌러도(두 번 클릭 등) 오류 없이 그대로
+    ? await supabase.from("cash_day_closes").upsert({ tenant_id: tenantId, bank_account_id: bankId, txn_date: txnDate }, { onConflict: "bank_account_id,txn_date", ignoreDuplicates: true })
     : await supabase.from("cash_day_closes").delete().eq("bank_account_id", bankId).eq("txn_date", txnDate);
   return error?.message ?? null;
 }

@@ -230,10 +230,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
 
   // [확정] 토글 — 확정한 날은 그 통장 칸 전부 잠김 (DB 가 막음), 다시 누르면 풀림
+  const closingBusy = useRef(false);   // 빠른 두 번 클릭 막기
   async function toggleDayClose(d: number) {
-    if (!bankId) return;
+    if (!bankId || closingBusy.current) return;
+    closingBusy.current = true;
     const closing = !closedDays.has(d);
     const err = await setDayClosed(tenantId, bankId, dateForDay(d), closing);
+    closingBusy.current = false;
     if (err) { setExcelMsg({ text: `확정 ${closing ? "" : "해제 "}실패: ${err}`, error: true }); return; }
     setClosedDays(prev => { const next = new Set(prev); if (closing) next.add(d); else next.delete(d); return next; });
   }
@@ -452,7 +455,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     return (
       <tr key={item.id} className={styles.tr}>
         <td style={frozenStyle("action")} className="bg-white border-b border-gray-100 text-center">
-          <button type="button" onClick={() => handleRemoveItem(item)} className="text-gray-300 hover:text-red-600" title="이 행 삭제">×</button>
+          <button type="button" onClick={() => handleRemoveItem(item)} title="이 행 삭제" aria-label="이 행 삭제"
+            className="inline-flex items-center justify-center w-6 h-6 rounded border border-gray-300 bg-white text-base leading-none text-gray-600 hover:border-red-500 hover:text-red-600 hover:bg-red-50">×</button>
         </td>
         <td style={frozenStyle("memo")} className="bg-white border-b border-gray-100 px-1">
           {item.kind === "purchase" ? (
