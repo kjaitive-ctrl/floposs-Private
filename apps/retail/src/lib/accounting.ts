@@ -55,6 +55,7 @@ export interface CashLineItem {
   sort_order: number;
   kind?: "purchase" | null;   // purchase = 입고로 자동 기입되는 상품매입 줄 (마이그 251)
   bank_account_id?: string | null;  // 통장 (마이그 253)
+  group_id?: string | null;         // 묶음 (마이그 255)
   account?: Pick<Account, "code" | "name" | "gubun"> | null;
   counterparty?: Counterparty | null;
 }
@@ -205,7 +206,7 @@ export async function deactivateCounterparty(id: string): Promise<void> {
 }
 
 // ── 매트릭스 행 (cash_line_items) ──────────────────────────────
-const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order, kind, bank_account_id";
+const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order, kind, bank_account_id, group_id";
 
 // ── 통장 (마이그 253) — 회계 입출금은 통장별. 줄·기준잔액·확정이 통장마다 따로 ──
 export interface BankAccount {
@@ -243,6 +244,16 @@ export async function setDayClosed(tenantId: string, bankId: string, txnDate: st
     ? await supabase.from("cash_day_closes").upsert({ tenant_id: tenantId, bank_account_id: bankId, txn_date: txnDate }, { onConflict: "bank_account_id,txn_date", ignoreDuplicates: true })
     : await supabase.from("cash_day_closes").delete().eq("bank_account_id", bankId).eq("txn_date", txnDate);
   return error?.message ?? null;
+}
+
+// ── 줄 묶음 (마이그 255) — 입금: 매출/정산금·기타입금, 출금: 상품매입·판관비. 나중에 사장이 만들고 옮기게 할 자리 ──
+export type CashGroupKey = "sales" | "other_in" | "purchase" | "expense";
+export interface CashGroup { id: string; direction: "in" | "out"; name: string; system_key: CashGroupKey | null; sort_order: number }
+export async function loadCashGroups(tenantId: string): Promise<{ groups: CashGroup[]; error: string | null }> {
+  const { data, error } = await supabase.from("cash_line_groups")
+    .select("id, direction, name, system_key, sort_order").eq("tenant_id", tenantId).eq("is_active", true)
+    .order("direction").order("sort_order");
+  return { groups: (data ?? []) as CashGroup[], error: error?.message ?? null };
 }
 
 export async function loadCashLineItems(tenantId: string, bankId: string): Promise<CashLineItem[]> {
@@ -284,7 +295,7 @@ export async function addCashLineItem(tenantId: string, input: AddLineItemInput)
 // extra = 상품매입 줄처럼 처음부터 정해진 값 (kind·계정·부가세·적요)
 export async function addBlankLineItems(
   tenantId: string, direction: "in" | "out", count: number,
-  extra?: { kind?: "purchase"; account_id?: string | null; vat_type?: VatType | null; memo?: string | null; bank_account_id?: string },
+  extra?: { kind?: "purchase"; account_id?: string | null; vat_type?: VatType | null; memo?: string | null; bank_account_id?: string; group_id?: string },
 ): Promise<{ items: CashLineItem[]; error: string | null }> {
   const { data: maxRow, error: maxErr } = await supabase.from("cash_line_items").select("sort_order")
     .eq("tenant_id", tenantId).order("sort_order", { ascending: false }).limit(1).maybeSingle();

@@ -6,7 +6,7 @@
 // 분개(후처리)는 전표 화면(다음 라운드)에서. 행은 "+5줄 추가"로 빈 채
 // 만들고 그 자리에서 적요/거래처/계정을 채움(Enter 트리거 없음 — 한글
 // IME 이슈 회피) + 월 무관 영속(이월). 마이그 225.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { styles } from "@/common/styles";
 import { supabase } from "@/lib/supabase";
 import { bankCode, downloadTransferFile, type TransferRow } from "@/lib/kbTransfer";
@@ -22,6 +22,7 @@ import {
   loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
   loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace, loadCashForecasts, setCashForecast,
   type ForecastLine, loadForecastLines, addForecastLine, updateForecastLine,
+  type CashGroup, type CashGroupKey, loadCashGroups,
   type BankAccount, loadBankAccounts, createBankAccount, loadDayCloses, setDayClosed,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
@@ -109,7 +110,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [items, setItems] = useState<CashLineItem[]>([]);
   const [cellValues, setCellValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [addingRows, setAddingRows] = useState<"in" | "out" | "purchase" | null>(null);
+  const [addingRows, setAddingRows] = useState<string | null>(null);   // 줄 추가 중인 묶음 id
   const [addRowsErr, setAddRowsErr] = useState<string | null>(null);
   const [openingBalance, setOpeningBalance] = useState<number | null>(null);
   const [anchorForm, setAnchorForm] = useState(false);
@@ -122,13 +123,22 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [calc, setCalc] = useState<Map<string, number>>(new Map());
   const [places, setPlaces] = useState<Map<string, CounterpartyPlace>>(new Map());
   // 출금 묶음 펼침 — 상품매입 / 판관비. 마지막 상태를 이 브라우저에 기억
-  const [purchaseOpen, setPurchaseOpenState] = useState(() => typeof window !== "undefined" && localStorage.getItem("cm-open-purchase") === "1");
-  const [expenseOpen, setExpenseOpenState] = useState(() => typeof window === "undefined" || localStorage.getItem("cm-open-expense") !== "0");
-  function setPurchaseOpen(updater: (o: boolean) => boolean) {
-    setPurchaseOpenState(o => { const v = updater(o); localStorage.setItem("cm-open-purchase", v ? "1" : "0"); return v; });
+  // 묶음 (마이그 255) — 입금: 매출/정산금·기타입금, 출금: 상품매입·판관비 (+ 맨 위 정산예정액).
+  // 펼침 상태는 묶음마다 이 브라우저에 기억. 처음엔 상품매입·정산예정액만 접힘.
+  const [groups, setGroups] = useState<CashGroup[]>([]);
+  const [groupOpen, setGroupOpenState] = useState<Record<string, boolean>>(() => {
+    if (typeof window === "undefined") return {};
+    try { return JSON.parse(localStorage.getItem("cm-open-groups") || "{}"); } catch { return {}; }
+  });
+  function isGroupOpen(key: string, systemKey?: string | null) {
+    return groupOpen[key] ?? !(systemKey === "purchase" || key === "forecast");
   }
-  function setExpenseOpen(updater: (o: boolean) => boolean) {
-    setExpenseOpenState(o => { const v = updater(o); localStorage.setItem("cm-open-expense", v ? "1" : "0"); return v; });
+  function toggleGroup(key: string, systemKey?: string | null, force?: boolean) {
+    setGroupOpenState(prev => {
+      const next = { ...prev, [key]: force ?? !(prev[key] ?? !(systemKey === "purchase" || key === "forecast")) };
+      localStorage.setItem("cm-open-groups", JSON.stringify(next));
+      return next;
+    });
   }
   // 정산예정액 줄 (마이그 252) — 메모용, 잔액·합계에 안 들어감
   const [forecasts, setForecasts] = useState<Record<string, string>>({});   // 키 "줄id:일"
@@ -171,7 +181,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const probe = await checkAccountingReady();
     setTableErr(probe);
     if (probe) { setLoading(false); return; }
-    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc, fcLines, closes] = await Promise.all([
+    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc, fcLines, grp, closes] = await Promise.all([
       loadAccounts(tenantId),
       loadCounterparties(tenantId),
       loadCashLineItems(tenantId, bankId),
@@ -181,12 +191,14 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
       loadCashForecasts(tenantId, fromIso, toIso),
       loadForecastLines(tenantId),
+      loadCashGroups(tenantId),
       loadDayCloses(bankId, fromIso, toIso),
     ]);
     setClosedDays(closes);
     setForecasts(Object.fromEntries(Array.from(fc.map, ([k, v]) => [k, String(v)])));
     setForecastErr(fc.error ?? fcLines.error);
     setForecastLines(fcLines.lines);
+    setGroups(grp.groups);
     setAccounts(accs);
     setCounterparties(cps);
     setItems(list);
@@ -308,12 +320,33 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     scheduleAutosave(key);
   }
 
-  // 화면에 보이는 순서(입금 섹션 전체 → 출금 섹션 전체)와 반드시 일치해야 위/아래 화살표가 맞는 행으로 감.
-  const navRows = useMemo(() => [
-    ...items.filter(i => i.direction === "in"),
-    ...(purchaseOpen ? items.filter(i => i.direction === "out" && i.kind === "purchase") : []),
-    ...(expenseOpen ? items.filter(i => i.direction === "out" && i.kind !== "purchase") : []),
-  ].map(i => ({ _key: i.id })), [items, purchaseOpen, expenseOpen]);
+  // 묶음 목록 — DB(255) 묶음, 없으면(적용 전) 같은 이름의 임시 묶음으로 화면만 나눔
+  const groupList: CashGroup[] = useMemo(() => groups.length > 0 ? groups : ([
+    { id: "sys:sales", direction: "in", name: "매출/정산금", system_key: "sales", sort_order: 1 },
+    { id: "sys:other_in", direction: "in", name: "기타입금", system_key: "other_in", sort_order: 2 },
+    { id: "sys:purchase", direction: "out", name: "상품매입", system_key: "purchase", sort_order: 1 },
+    { id: "sys:expense", direction: "out", name: "판관비", system_key: "expense", sort_order: 2 },
+  ] as CashGroup[]), [groups]);
+  // 줄이 속한 묶음 — group_id 가 우선, 없으면 255 의 기본 규칙과 같게
+  const groupIdOf = useCallback((item: CashLineItem): string => {
+    if (item.group_id && groupList.some(g => g.id === item.group_id)) return item.group_id;
+    const key: CashGroupKey = item.kind === "purchase" ? "purchase"
+      : item.direction === "out" ? "expense"
+      : (item.memo || item.counterparty_id || item.account_id) ? "sales" : "other_in";
+    return groupList.find(g => g.system_key === key)?.id ?? groupList.find(g => g.direction === item.direction)!.id;
+  }, [groupList]);
+  const itemsOfGroup = (g: CashGroup) => {
+    const rows = items.filter(i => i.direction === g.direction && groupIdOf(i) === g.id);
+    return g.system_key === "purchase"
+      ? rows.sort((a, b) => (a.counterparty?.name ?? "").localeCompare(b.counterparty?.name ?? "", "ko"))
+      : rows;
+  };
+
+  // 화면에 보이는 순서(입금 묶음들 → 출금 묶음들, 펼친 것만)와 반드시 일치해야 위/아래 화살표가 맞는 행으로 감.
+  const navRows = useMemo(() => (["in", "out"] as const).flatMap(dir =>
+    groupList.filter(g => g.direction === dir && (groupOpen[g.id] ?? g.system_key !== "purchase"))
+      .flatMap(g => items.filter(i => i.direction === dir && groupIdOf(i) === g.id))
+  ).map(i => ({ _key: i.id })), [items, groupList, groupOpen, groupIdOf]);
   const rowsRefForNav = useRef(navRows);
   useEffect(() => { rowsRefForNav.current = navRows; }, [navRows]);
   const handleNav = useCellNavigation({ rowsRef: rowsRefForNav, cellIdPrefix: "cmcell" });
@@ -401,20 +434,23 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
 
   // 빈 행 5개를 한 번에 만들고, 그 자리에서 적요/거래처/계정을 채워 넣는 방식.
   // 상품매입 묶음의 줄 추가는 처음부터 상품매입 줄(재고자산·과세)로 만들고 거래처 칸으로 바로 이동
-  async function handleAddRows(target: "in" | "out" | "purchase") {
-    setAddingRows(target);
+  async function handleAddRows(g: CashGroup) {
+    const purchase = g.system_key === "purchase";
+    setAddingRows(g.id);
     setAddRowsErr(null);
     const stock = accounts.find(a => a.name === "재고자산");
-    const { items: created, error } = target === "purchase"
-      ? await addBlankLineItems(tenantId, "out", 3, { kind: "purchase", account_id: stock?.id ?? null, vat_type: "과세", memo: "상품매입", bank_account_id: bankId ?? undefined })
-      : await addBlankLineItems(tenantId, target, 5, bankId ? { bank_account_id: bankId } : undefined);
+    const base = { bank_account_id: bankId ?? undefined, ...(g.id.startsWith("sys:") ? {} : { group_id: g.id }) };
+    const { items: created, error } = purchase
+      ? await addBlankLineItems(tenantId, "out", 3, { ...base, kind: "purchase", account_id: stock?.id ?? null, vat_type: "과세", memo: "상품매입" })
+      : await addBlankLineItems(tenantId, g.direction, 5, base);
     setAddingRows(null);
     if (error) { setAddRowsErr(error); return; }
     if (created.length === 0) { setAddRowsErr("알 수 없는 이유로 생성되지 않았어요."); return; }
-    const account = target === "purchase" && stock ? { code: stock.code, name: stock.name, gubun: stock.gubun } : null;
-    setItems(prev => [...prev, ...created.map(c => ({ ...c, account, counterparty: null }))]);
-    if (target === "purchase") setPurchaseOpen(() => true);
-    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-${target === "purchase" ? "name" : "memo"}`)?.focus(), 50);
+    const account = purchase && stock ? { code: stock.code, name: stock.name, gubun: stock.gubun } : null;
+    // 255 적용 전 임시 묶음이면 화면에서라도 그 묶음에 보이게
+    setItems(prev => [...prev, ...created.map(c => ({ ...c, account, counterparty: null, group_id: c.group_id ?? (g.id.startsWith("sys:") ? null : g.id) }))]);
+    toggleGroup(g.id, g.system_key, true);
+    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-${purchase ? "name" : "memo"}`)?.focus(), 50);
   }
 
   const rowTotal = (itemId: string) => days.reduce((s, d) => s + Number(cellValues[`${itemId}:${d}`] || 0), 0);
@@ -437,8 +473,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
   const monthEndClosing = openingBalance === null ? null : dailyClosing[days[days.length - 1]];
 
-  const inItems = items.filter(i => i.direction === "in");
-  const outItems = items.filter(i => i.direction === "out" && i.kind !== "purchase");
+  // 출금 줄은 묶음별로 (itemsOfGroup)
   const purchaseItems = items
     .filter(i => i.direction === "out" && i.kind === "purchase")
     .sort((a, b) => (a.counterparty?.name ?? "").localeCompare(b.counterparty?.name ?? "", "ko"));
@@ -451,7 +486,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     return expected === actual ? null : expected;
   }
   const purchaseDayHasDiff = (d: number) => purchaseItems.some(i => purchaseDiff(i.id, d) !== null);
-  const expenseDayTotal = (d: number) => outItems.reduce((s, i) => s + Number(cellValues[`${i.id}:${d}`] || 0), 0);
+  const groupDayTotal = (rows: CashLineItem[], d: number) => rows.reduce((s, i) => s + Number(cellValues[`${i.id}:${d}`] || 0), 0);
+  const forecastDayTotal = (d: number) => forecastLines.reduce((s, l) => s + Number(forecasts[`${l.id}:${d}`] || 0), 0);
 
   async function saveForecast(lineId: string, d: number) {
     const amount = Number(parseSignedDigits(forecasts[`${lineId}:${d}`] ?? "") || "0");
@@ -613,13 +649,72 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     );
   }
 
-  function renderAddRowsButton(direction: "in" | "out" | "purchase") {
+  // 입금 / 출금 — 제목 줄에 합계(따로 "합계" 줄 없음), 그 아래 묶음들(접으면 날짜별 합계 한 줄)
+  function renderSection(dir: "in" | "out") {
+    const color = dir === "in" ? "text-green-700" : "text-red-700";
+    return (
+      <>
+        <tr className={"bg-gray-50 border-t-2 border-gray-300"}>
+          <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
+            className={"bg-gray-50 px-2 py-1 text-sm font-bold " + color}>{dir === "in" ? "입금" : "출금"}</td>
+          <td style={frozenStyle(TOTAL_IDX)} className={"bg-gray-50 text-right px-2 font-bold " + color}>{formatComma(grand(dir))}</td>
+          {days.map(d => (
+            <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className={"border-l border-gray-200 text-right px-1 font-bold " + color}>
+              {dayTotal(d, dir) ? formatComma(dayTotal(d, dir)) : ""}
+            </td>
+          ))}
+          <td></td>
+        </tr>
+        {groupList.filter(g => g.direction === dir).map(g => {
+          const rows = itemsOfGroup(g);
+          const purchase = g.system_key === "purchase";
+          if (purchase && rows.length === 0 && !isDefaultBank) return null;   // 상품매입은 기본 통장에만
+          const open = isGroupOpen(g.id, g.system_key);
+          const headBg = purchase ? "bg-amber-50" : "bg-gray-100";
+          return (
+            <Fragment key={g.id}>
+              <tr className={headBg + " border-b border-gray-200"}>
+                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX} className={headBg + " px-2 py-1"}>
+                  <button type="button" onClick={() => toggleGroup(g.id, g.system_key)} aria-expanded={open}
+                    className="text-xs font-bold text-black hover:underline">
+                    {open ? "▼" : "▶"} {g.name}{" "}
+                    <span className="font-normal text-gray-600">
+                      {purchase ? `거래처 ${rows.length}곳 · 입고하면 자동으로 쌓임` : `${rows.length}줄`}
+                    </span>
+                  </button>
+                </td>
+                <td style={frozenStyle(TOTAL_IDX)} className={headBg + " text-right px-2 font-bold text-black"}>
+                  {formatComma(days.reduce((s, d) => s + groupDayTotal(rows, d), 0))}
+                </td>
+                {days.map(d => {
+                  const t = groupDayTotal(rows, d);
+                  const diff = purchase && purchaseDayHasDiff(d);
+                  return (
+                    <td key={d} style={{ width: DAY_W, minWidth: DAY_W }}
+                      title={diff ? "입고 금액과 다른 칸이 있음 — 펼쳐서 주황 칸 확인" : undefined}
+                      className={"border-l border-gray-200 text-right px-1 font-medium " + (diff ? "text-orange-700" : "text-black")}>
+                      {t ? formatComma(t) : ""}{diff ? " •" : ""}
+                    </td>
+                  );
+                })}
+                <td></td>
+              </tr>
+              {open && rows.map(renderItemRow)}
+              {open && renderAddRowsButton(g)}
+            </Fragment>
+          );
+        })}
+      </>
+    );
+  }
+
+  function renderAddRowsButton(g: CashGroup) {
     return (
       <tr>
         <td colSpan={COLS.length + days.length + 1} className="px-2 py-1.5 bg-white">
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => handleAddRows(direction)} disabled={addingRows === direction} className={styles.btnSmallGhost}>
-              {addingRows === direction ? "추가 중…" : direction === "purchase" ? "+ 상품매입 3줄 추가" : "+ 5줄 추가"}
+            <button type="button" onClick={() => handleAddRows(g)} disabled={addingRows === g.id} className={styles.btnSmallGhost}>
+              {addingRows === g.id ? "추가 중…" : g.system_key === "purchase" ? "+ 상품매입 3줄 추가" : `+ ${g.name} 5줄 추가`}
             </button>
             {addRowsErr && <span className="text-xs text-red-600">{addRowsErr}</span>}
           </div>
@@ -813,8 +908,29 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               </tr>
             </thead>
             <tbody>
-              {/* 정산예정액 — 자유 입력 메모 줄(여러 개). 입금·출금·잔액·전표와 무관 (마이그 252·254). 기본 통장에만 */}
-              {isDefaultBank && forecastLines.map((line, idx) => (
+              {/* 정산예정액 — 자유 입력 메모 줄(여러 개). 입금·출금·잔액·전표와 무관 (마이그 252·254). 기본 통장에만.
+                  접으면 날짜별 합계 한 줄 */}
+              {isDefaultBank && forecastLines.length > 0 && (
+                <tr className="bg-sky-50 border-b border-sky-100">
+                  <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX} className="bg-sky-50 px-2 py-1">
+                    <button type="button" onClick={() => toggleGroup("forecast")} aria-expanded={isGroupOpen("forecast")}
+                      className="text-xs font-bold text-sky-900 hover:underline">
+                      {isGroupOpen("forecast") ? "▼" : "▶"} 정산예정액 <span className="font-normal text-gray-600">{forecastLines.length}줄 · 메모용, 잔액에 안 들어감</span>
+                    </button>
+                    {forecastErr && <span className="ml-2 text-[11px] text-red-600" title={forecastErr}>(저장 안 됨)</span>}
+                  </td>
+                  <td style={frozenStyle(TOTAL_IDX)} className="bg-sky-50 text-right px-2 font-bold text-sky-900">
+                    {formatComma(days.reduce((s, d) => s + forecastDayTotal(d), 0))}
+                  </td>
+                  {days.map(d => (
+                    <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 text-right px-1 font-medium text-sky-900">
+                      {forecastDayTotal(d) ? formatComma(forecastDayTotal(d)) : ""}
+                    </td>
+                  ))}
+                  <td></td>
+                </tr>
+              )}
+              {isDefaultBank && isGroupOpen("forecast") && forecastLines.map((line, idx) => (
                 <tr key={line.id} className={"bg-sky-50" + (idx === forecastLines.length - 1 ? " border-b-2 border-gray-300" : " border-b border-sky-100")}>
                   <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
                     className="bg-sky-50 px-2 py-0.5">
@@ -830,8 +946,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                         <button type="button" onClick={handleAddForecastLine} title="정산예정 줄 추가"
                           className="px-1.5 leading-5 text-xs rounded border border-sky-400 text-sky-800 bg-white hover:bg-sky-100">+ 줄</button>
                       )}
-                      {idx === 0 && <span className="text-[11px] text-gray-600">메모용 · 잔액에 안 들어감</span>}
-                      {idx === 0 && forecastErr && <span className="text-[11px] text-red-600" title={forecastErr}>(저장 안 됨 — SQL 254 적용 필요)</span>}
+                      {/* 안내·오류는 정산예정액 묶음 머리줄에 */}
                     </div>
                   </td>
                   <td style={frozenStyle(TOTAL_IDX)} className="bg-sky-50 text-right px-2 font-bold text-sky-900">
@@ -879,79 +994,9 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 <td></td>
               </tr>
 
-              <tr className="bg-gray-50">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + COLS[TOTAL_IDX].width, zIndex: 2 }} colSpan={COLS.length}
-                  className="bg-gray-50 px-2 py-1 text-sm font-bold text-green-700">입금</td>
-                <td colSpan={days.length + 1}></td>
-              </tr>
-              {inItems.map(renderItemRow)}
-              {renderAddRowsButton("in")}
-              <tr className="border-t border-gray-200 bg-gray-50">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
-                  className="bg-gray-50 px-2 py-1 font-medium text-green-700">입금합계</td>
-                <td style={frozenStyle(TOTAL_IDX)} className="bg-gray-50 text-right px-2 font-bold text-green-700">{formatComma(grand("in"))}</td>
-                {days.map(d => <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 text-right px-1 text-green-700">{formatComma(dayTotal(d, "in"))}</td>)}
-                <td></td>
-              </tr>
+              {renderSection("in")}
+              {renderSection("out")}
 
-              <tr className="bg-gray-50 border-t-2 border-gray-300">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + COLS[TOTAL_IDX].width, zIndex: 2 }} colSpan={COLS.length}
-                  className="bg-gray-50 px-2 py-1 text-sm font-bold text-red-700">출금</td>
-                <td colSpan={days.length + 1}></td>
-              </tr>
-              {/* 상품매입 — 입고로 자동 기입(기본 통장). 평소엔 접어서 날짜별 합계 한 줄만 */}
-              {(purchaseItems.length > 0 || isDefaultBank) && (
-                <tr className="bg-amber-50/60 border-b border-gray-200">
-                  <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
-                    className="bg-amber-50 px-2 py-1">
-                    <button type="button" onClick={() => setPurchaseOpen(o => !o)} aria-expanded={purchaseOpen}
-                      className="text-xs font-bold text-black hover:underline">
-                      {purchaseOpen ? "▼" : "▶"} 상품매입 <span className="font-normal text-gray-600">거래처 {purchaseItems.length}곳 · 입고하면 자동으로 쌓임</span>
-                    </button>
-                  </td>
-                  <td style={frozenStyle(TOTAL_IDX)} className="bg-amber-50 text-right px-2 font-bold text-black">
-                    {formatComma(days.reduce((s, d) => s + purchaseDayTotal(d), 0))}
-                  </td>
-                  {days.map(d => (
-                    <td key={d} style={{ width: DAY_W, minWidth: DAY_W }}
-                      title={purchaseDayHasDiff(d) ? "입고 금액과 다른 칸이 있음 — 펼쳐서 주황 칸 확인" : undefined}
-                      className={"border-l border-gray-200 text-right px-1 font-medium " + (purchaseDayHasDiff(d) ? "text-orange-700" : "text-black")}>
-                      {purchaseDayTotal(d) ? formatComma(purchaseDayTotal(d)) : ""}{purchaseDayHasDiff(d) ? " •" : ""}
-                    </td>
-                  ))}
-                  <td></td>
-                </tr>
-              )}
-              {purchaseOpen && purchaseItems.map(renderItemRow)}
-              {purchaseOpen && renderAddRowsButton("purchase")}
-              {/* 판관비 — 상품매입 말고 나머지 출금 줄 */}
-              <tr className="bg-gray-50 border-b border-gray-200">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
-                  className="bg-gray-100 px-2 py-1">
-                  <button type="button" onClick={() => setExpenseOpen(o => !o)} aria-expanded={expenseOpen}
-                    className="text-xs font-bold text-black hover:underline">
-                    {expenseOpen ? "▼" : "▶"} 판관비 <span className="font-normal text-gray-600">{outItems.length}줄</span>
-                  </button>
-                </td>
-                <td style={frozenStyle(TOTAL_IDX)} className="bg-gray-100 text-right px-2 font-bold text-black">
-                  {formatComma(days.reduce((s, d) => s + expenseDayTotal(d), 0))}
-                </td>
-                {days.map(d => (
-                  <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 text-right px-1 font-medium text-black">
-                    {expenseDayTotal(d) ? formatComma(expenseDayTotal(d)) : ""}
-                  </td>
-                ))}
-                <td></td>
-              </tr>
-              {expenseOpen && outItems.map(renderItemRow)}
-              {expenseOpen && renderAddRowsButton("out")}
-              <tr className="border-t border-gray-200 bg-gray-50">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
-                  className="bg-gray-50 px-2 py-1 font-medium text-red-700">출금합계</td>
-                <td style={frozenStyle(TOTAL_IDX)} className="bg-gray-50 text-right px-2 font-bold text-red-700">{formatComma(grand("out"))}</td>
-                {days.map(d => <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 text-right px-1 text-red-700">{formatComma(dayTotal(d, "out"))}</td>)}
-                <td></td>
-              </tr>
 
               <tr className="bg-gray-50 border-t-2 border-gray-300">
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
