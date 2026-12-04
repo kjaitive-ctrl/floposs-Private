@@ -60,6 +60,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [showBankCols, setShowBankCols] = useState(() => typeof window !== "undefined" && localStorage.getItem("cm-show-bank") === "1");
   const COLS = showBankCols ? FROZEN : FROZEN.filter(c => !BANK_COLS.includes(c.key));
   const TOTAL_IDX = COLS.length - 1;
+  // 그 달 d일의 요일 (0=일 … 6=토). 날짜 문자열로 계산해 시간대 영향 없음
+  const weekdayOf = (d: number) => new Date(Date.UTC(Number(fromIso.slice(0, 4)), Number(fromIso.slice(5, 7)) - 1, d)).getUTCDay();
   const todayDay = todayKst().slice(0, 7) === fromIso.slice(0, 7) ? Number(todayKst().slice(-2)) : null;
   const frozenLeft = (i: number) => COLS.slice(0, i).reduce((s, c) => s + c.width, 0);
   const FROZEN_W = frozenLeft(COLS.length);
@@ -887,7 +889,10 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 {days.map(d => (
                   <th key={d} id={`cmday-${d}`} style={{ width: DAY_W, minWidth: DAY_W, position: "sticky", top: 0, zIndex: 3 }}
                     className={styles.th + " border-l border-gray-200 " + (d === todayDay ? "bg-amber-100" : "bg-gray-50")}>
-                    <div>{d}</div>
+                    {/* 요일은 날짜에서 바로 계산 — 어느 해·달이든 자동 (월~금 검정, 토·일 빨강) */}
+                    <div className={weekdayOf(d) === 0 || weekdayOf(d) === 6 ? "text-red-600" : "text-black"}>
+                      {d} <span className="font-normal">{"일월화수목금토"[weekdayOf(d)]}</span>
+                    </div>
                     <div className="flex flex-col items-center gap-0.5 mt-0.5">
                       <button type="button" onClick={() => handleExcel(d)} disabled={purchaseDayTotal(d) <= 0}
                         title={`${d}일 상품매입 칸 그대로 국민은행 대량이체 엑셀 (확정과 상관없음)`}
