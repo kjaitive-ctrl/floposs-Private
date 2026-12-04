@@ -60,7 +60,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [items, setItems] = useState<CashLineItem[]>([]);
   const [cellValues, setCellValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [addingRows, setAddingRows] = useState<"in" | "out" | null>(null);
+  const [addingRows, setAddingRows] = useState<"in" | "out" | "purchase" | null>(null);
   const [addRowsErr, setAddRowsErr] = useState<string | null>(null);
   const [openingBalance, setOpeningBalance] = useState<number | null>(null);
   const [anchorForm, setAnchorForm] = useState(false);
@@ -196,8 +196,18 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       updateCashLineItem(item.id, { counterparty_id: null });
       return;
     }
+    // 상품매입은 거래처마다 한 줄 — 이미 그 거래처 줄이 있으면 그 줄에 적도록 안내 (DB 도 막음)
+    if (item.kind === "purchase") {
+      const dup = items.find(i => i.id !== item.id && i.kind === "purchase" && i.counterparty_id === cpId);
+      if (dup) {
+        setAddRowsErr(`"${cpName}" 상품매입 줄이 이미 있어요 — 그 줄에 적어 주세요`);
+        patchItemLocal(item.id, { counterparty: item.counterparty_id ? item.counterparty : null });
+        return;
+      }
+    }
     const cp = counterparties.find(c => c.id === cpId);
     patchItemLocal(item.id, { counterparty_id: cpId, counterparty: cp ?? { id: cpId, name: cpName, account_holder: null, bank_name: null, account_number: null, memo: null } });
+
     updateCashLineItem(item.id, { counterparty_id: cpId });
   }
 
@@ -246,15 +256,21 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
 
   // 빈 행 5개를 한 번에 만들고, 그 자리에서 적요/거래처/계정을 채워 넣는 방식.
-  async function handleAddRows(direction: "in" | "out") {
-    setAddingRows(direction);
+  // 상품매입 묶음의 줄 추가는 처음부터 상품매입 줄(재고자산·과세)로 만들고 거래처 칸으로 바로 이동
+  async function handleAddRows(target: "in" | "out" | "purchase") {
+    setAddingRows(target);
     setAddRowsErr(null);
-    const { items: created, error } = await addBlankLineItems(tenantId, direction, 5);
+    const stock = accounts.find(a => a.name === "재고자산");
+    const { items: created, error } = target === "purchase"
+      ? await addBlankLineItems(tenantId, "out", 3, { kind: "purchase", account_id: stock?.id ?? null, vat_type: "과세", memo: "상품매입" })
+      : await addBlankLineItems(tenantId, target, 5);
     setAddingRows(null);
     if (error) { setAddRowsErr(error); return; }
     if (created.length === 0) { setAddRowsErr("알 수 없는 이유로 생성되지 않았어요."); return; }
-    setItems(prev => [...prev, ...created.map(c => ({ ...c, account: null, counterparty: null }))]);
-    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-memo`)?.focus(), 50);
+    const account = target === "purchase" && stock ? { code: stock.code, name: stock.name, gubun: stock.gubun } : null;
+    setItems(prev => [...prev, ...created.map(c => ({ ...c, account, counterparty: null }))]);
+    if (target === "purchase") setPurchaseOpen(() => true);
+    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-${target === "purchase" ? "name" : "memo"}`)?.focus(), 50);
   }
 
   const rowTotal = (itemId: string) => days.reduce((s, d) => s + Number(cellValues[`${itemId}:${d}`] || 0), 0);
@@ -430,13 +446,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     );
   }
 
-  function renderAddRowsButton(direction: "in" | "out") {
+  function renderAddRowsButton(direction: "in" | "out" | "purchase") {
     return (
       <tr>
         <td colSpan={FROZEN.length + days.length + 1} className="px-2 py-1.5 bg-white">
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => handleAddRows(direction)} disabled={addingRows === direction} className={styles.btnSmallGhost}>
-              {addingRows === direction ? "추가 중…" : "+ 5줄 추가"}
+              {addingRows === direction ? "추가 중…" : direction === "purchase" ? "+ 상품매입 3줄 추가" : "+ 5줄 추가"}
             </button>
             {addRowsErr && <span className="text-xs text-red-600">{addRowsErr}</span>}
           </div>
@@ -656,6 +672,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 </tr>
               )}
               {purchaseOpen && purchaseItems.map(renderItemRow)}
+              {purchaseOpen && renderAddRowsButton("purchase")}
               {/* 판관비 — 상품매입 말고 나머지 출금 줄 */}
               <tr className="bg-gray-50 border-b border-gray-200">
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}

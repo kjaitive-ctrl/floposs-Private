@@ -226,12 +226,16 @@ export async function addCashLineItem(tenantId: string, input: AddLineItemInput)
 
 // 빈 행 여러 개를 한 번에 생성 — 전부 비워둔 채로, 그 자리에서 바로 채워 넣는 방식.
 // Enter로 한 줄씩 만드는 것보다 편함(한글 IME Enter 이슈도 회피).
-export async function addBlankLineItems(tenantId: string, direction: "in" | "out", count: number): Promise<{ items: CashLineItem[]; error: string | null }> {
+// extra = 상품매입 줄처럼 처음부터 정해진 값 (kind·계정·부가세·적요)
+export async function addBlankLineItems(
+  tenantId: string, direction: "in" | "out", count: number,
+  extra?: { kind?: "purchase"; account_id?: string | null; vat_type?: VatType | null; memo?: string | null },
+): Promise<{ items: CashLineItem[]; error: string | null }> {
   const { data: maxRow, error: maxErr } = await supabase.from("cash_line_items").select("sort_order")
     .eq("tenant_id", tenantId).order("sort_order", { ascending: false }).limit(1).maybeSingle();
   if (maxErr) { console.error("addBlankLineItems (sort_order lookup):", maxErr); return { items: [], error: maxErr.message }; }
   let sort_order = maxRow?.sort_order ?? 0;
-  const rows = Array.from({ length: count }, () => ({ tenant_id: tenantId, direction, sort_order: ++sort_order }));
+  const rows = Array.from({ length: count }, () => ({ tenant_id: tenantId, direction, sort_order: ++sort_order, ...(extra ?? {}) }));
   const { data, error } = await supabase.from("cash_line_items").insert(rows).select(LINE_ITEM_COLS);
   if (error) { console.error("addBlankLineItems:", error); return { items: [], error: error.message }; }
   return { items: (data ?? []) as CashLineItem[], error: null };
