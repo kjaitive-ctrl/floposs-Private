@@ -71,6 +71,37 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
   // 표 상자 — 화면 높이에 맞춰 그 안에서 스크롤 (가로 스크롤바가 늘 화면 아래에 보이게)
   const scrollBoxRef = useRef<HTMLDivElement>(null);
+  // 상자 바닥 = 화면 아래 끝 (위쪽 메뉴 높이가 바뀌어도 맞게 재서 정함) + 위쪽 가로 스크롤바(아래와 같이 움직임)
+  const topBarRef = useRef<HTMLDivElement>(null);
+  const [boxMaxH, setBoxMaxH] = useState<number | null>(null);
+  const [tableW, setTableW] = useState(0);
+  useEffect(() => {
+    const box = scrollBoxRef.current;
+    if (!box) return;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const top = box.getBoundingClientRect().top + window.scrollY;
+        setBoxMaxH(Math.max(320, window.innerHeight - top - 12));
+        setTableW(box.scrollWidth);
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    if (box.firstElementChild) ro.observe(box.firstElementChild);
+    window.addEventListener("resize", measure);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener("resize", measure); };
+  });
+  const syncingScroll = useRef(false);
+  function syncScroll(from: "top" | "box") {
+    if (syncingScroll.current) { syncingScroll.current = false; return; }
+    const top = topBarRef.current, box = scrollBoxRef.current;
+    if (!top || !box) return;
+    syncingScroll.current = true;
+    if (from === "top") box.scrollLeft = top.scrollLeft; else top.scrollLeft = box.scrollLeft;
+  }
   // 엑셀처럼: 칸에 들어가면 전체 선택, 방향키 = 칸 이동. F2 = 칸 안에서 글자 사이 이동(편집)
   const editingCellRef = useRef<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -730,8 +761,14 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       {tableErr ? null : loading ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (
-        <div ref={scrollBoxRef} className="overflow-auto max-h-[calc(100vh-150px)] border border-gray-200 rounded-lg"
-          style={{ scrollPaddingLeft: FROZEN_W + 4, scrollPaddingTop: 70 }}>
+        <>
+        <div ref={topBarRef} onScroll={() => syncScroll("top")} aria-hidden
+          className="overflow-x-auto overflow-y-hidden h-4 mb-0.5" title="옆으로 넘기기 (아래 스크롤바와 같이 움직임)">
+          <div style={{ width: tableW, height: 1 }} />
+        </div>
+        <div ref={scrollBoxRef} onScroll={() => syncScroll("box")} className="overflow-auto border border-gray-200 rounded-lg"
+          style={{ maxHeight: boxMaxH ?? "calc(100vh - 150px)", scrollPaddingLeft: FROZEN_W + 4, scrollPaddingTop: 70 }}>
+
           <table className="text-xs border-collapse">
             <thead>
               <tr className="bg-gray-50">
@@ -940,6 +977,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );
