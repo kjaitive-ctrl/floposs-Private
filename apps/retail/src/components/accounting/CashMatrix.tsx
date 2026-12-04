@@ -722,6 +722,14 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             onTextChange={text => patchItemLocal(item.id, { account: { code: item.account?.code ?? 0, name: text, gubun: item.account?.gubun ?? "판관비" } })}
             onPick={(id, name) => saveAccountForItem(item, id, name)}
             onCreated={acc => setAccounts(prev => [...prev, acc])}
+            onCreateFailed={name => {
+              // 원래 계정으로 되돌리고 이유를 알림 — 보통예금 등은 자동으로 잡히는 반대쪽이라 줄에서 고를 계정이 아님
+              const prev = accounts.find(a => a.id === item.account_id);
+              patchItemLocal(item.id, { account: prev ? { code: prev.code, name: prev.name, gubun: prev.gubun } : null });
+              setExcelMsg({ error: true, text: ["보통예금", "부가세대급금", "부가세예수금"].includes(name)
+                ? `"${name}"은 통장 입출금에서 자동으로 잡히는 쪽이라 줄에서 고르지 않아요 — 줄에는 반대쪽 계정(판관비·매출·매출채권 등)을 적어 주세요`
+                : `"${name}" 계정을 만들지 못했어요 — 같은 이름이 이미 있을 수 있어요 (설정 탭에서 확인)` });
+            }}
             onKeyDownNav={e => handleNav(e, item.id, "acct")}
           />
         </td>

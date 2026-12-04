@@ -21,11 +21,12 @@ interface Props {
   onTextChange: (text: string) => void;
   onPick: (accountId: string, name: string) => void;
   onCreated?: (account: Account) => void;
+  onCreateFailed?: (name: string) => void;   // 새로 만들기 실패(같은 이름의 숨은 계정 등) — 조용히 넘어가지 않게
   onKeyDownNav?: (e: KeyboardEvent<HTMLInputElement>) => void;
 }
 
 export default function AccountCombobox({
-  id, tenantId, accounts, value, defaultGubunForNew, onTextChange, onPick, onCreated, onKeyDownNav,
+  id, tenantId, accounts, value, defaultGubunForNew, onTextChange, onPick, onCreated, onCreateFailed, onKeyDownNav,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -68,6 +69,7 @@ export default function AccountCombobox({
     const created = await addAccount(tenantId, trimmed, defaultGubunForNew);
     setBusy(false);
     if (created) { onCreated?.(created); onPick(created.id, created.name); }
+    else onCreateFailed?.(trimmed);
   }
 
   function handleKey(e: KeyboardEvent<HTMLInputElement>) {
