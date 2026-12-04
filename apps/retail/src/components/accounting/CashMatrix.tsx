@@ -6,7 +6,7 @@
 // 분개(후처리)는 전표 화면(다음 라운드)에서. 행은 "+5줄 추가"로 빈 채
 // 만들고 그 자리에서 적요/거래처/계정을 채움(Enter 트리거 없음 — 한글
 // IME 이슈 회피) + 월 무관 영속(이월). 마이그 225.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { styles } from "@/common/styles";
 import { supabase } from "@/lib/supabase";
 import { bankCode, downloadTransferFile, type TransferRow } from "@/lib/kbTransfer";
@@ -42,11 +42,9 @@ const FROZEN = [
   { key: "total", label: "소계", width: 90 },
 ] as const;
 const DAY_W = 68;
-function frozenLeft(i: number): number { return FROZEN.slice(0, i).reduce((s, c) => s + c.width, 0); }
-function frozenStyle(i: number): CSSProperties {
-  return { position: "sticky", left: frozenLeft(i), width: FROZEN[i].width, minWidth: FROZEN[i].width, zIndex: 2 };
-}
-const TOTAL_IDX = FROZEN.length - 1;
+type ColKey = (typeof FROZEN)[number]["key"];
+// 예금주·은행·계좌번호는 평소 접어 둠 — 거래처 칸 머리의 [+] 로 펼침 (거래처 관리에도 있음)
+const BANK_COLS: ColKey[] = ["holder", "bank", "account"];
 
 interface Props {
   tenantId: string;
@@ -56,6 +54,24 @@ interface Props {
 
 export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) {
   const { fromIso, toIso, label, days } = monthRange(anchor);
+  // 왼쪽 고정 칸 — 지금 보이는 칸 기준으로 위치 계산
+  const [showBankCols, setShowBankCols] = useState(() => typeof window !== "undefined" && localStorage.getItem("cm-show-bank") === "1");
+  const COLS = showBankCols ? FROZEN : FROZEN.filter(c => !BANK_COLS.includes(c.key));
+  const TOTAL_IDX = COLS.length - 1;
+  const todayDay = todayKst().slice(0, 7) === fromIso.slice(0, 7) ? Number(todayKst().slice(-2)) : null;
+  const frozenLeft = (i: number) => COLS.slice(0, i).reduce((s, c) => s + c.width, 0);
+  const FROZEN_W = frozenLeft(COLS.length);
+  function frozenStyle(key: ColKey | number): CSSProperties {
+    const i = typeof key === "number" ? key : COLS.findIndex(c => c.key === key);
+    return { position: "sticky", left: frozenLeft(i), width: COLS[i].width, minWidth: COLS[i].width, zIndex: 2 };
+  }
+  function toggleBankCols() {
+    setShowBankCols(v => { localStorage.setItem("cm-show-bank", v ? "0" : "1"); return !v; });
+  }
+  // 표 상자 — 화면 높이에 맞춰 그 안에서 스크롤 (가로 스크롤바가 늘 화면 아래에 보이게)
+  const scrollBoxRef = useRef<HTMLDivElement>(null);
+  // 엑셀처럼: 칸에 들어가면 전체 선택, 방향키 = 칸 이동. F2 = 칸 안에서 글자 사이 이동(편집)
+  const editingCellRef = useRef<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [counterparties, setCounterparties] = useState<Counterparty[]>([]);
   const [items, setItems] = useState<CashLineItem[]>([]);
@@ -165,7 +181,47 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }, [tenantId, bankId, fromIso, toIso]);
   useEffect(() => { loadAll(); }, [loadAll]);
 
+  // 날짜 칸 키보드 — 엑셀처럼. ←→ 옆 날짜, ↑↓/Enter 위아래 줄(기존 handleNav). F2 를 누른 칸에선 ←→ 가 글자 사이 이동
+  function handleDayKey(e: KeyboardEvent<HTMLInputElement>, itemId: string, d: number) {
+    const key = `${itemId}:${d}`;
+    if (e.key === "F2") {
+      e.preventDefault();
+      editingCellRef.current = key;
+      const el = e.currentTarget; const n = el.value.length; el.setSelectionRange(n, n);
+      return;
+    }
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && editingCellRef.current !== key) {
+      const next = e.key === "ArrowLeft" ? d - 1 : d + 1;
+      const el = document.getElementById(`cmcell-${itemId}-${next}`);
+      if (el) { e.preventDefault(); (el as HTMLInputElement).focus(); el.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+      return;
+    }
+    handleNav(e, itemId, String(d));
+  }
+
+  // [오늘] — 이번 달로 가서 오늘 칸이 보이게
+  const wantTodayRef = useRef(true);   // 처음 열 때도 오늘로
+  function goToday() {
+    wantTodayRef.current = true;
+    const now = new Date();
+    if (anchor.getFullYear() !== now.getFullYear() || anchor.getMonth() !== now.getMonth()) onAnchorChange(() => now);
+    else scrollToToday();
+  }
+  function scrollToToday() {
+    const box = scrollBoxRef.current;
+    const today = todayKst();
+    if (!box || today.slice(0, 7) !== fromIso.slice(0, 7)) return;
+    const th = document.getElementById(`cmday-${Number(today.slice(-2))}`);
+    if (!th) return;
+    box.scrollLeft = Math.max(0, th.offsetLeft - FROZEN_W - DAY_W * 2);
+    wantTodayRef.current = false;
+  }
+  useEffect(() => {
+    if (!loading && wantTodayRef.current) scrollToToday();
+  });
+
   async function handleAddBank() {
+
     if (!bankForm?.name.trim()) return;
     const err = await createBankAccount(bankForm.name, bankForm.bank, bankForm.number);
     if (err) { setBankErr(err); return; }
@@ -395,10 +451,10 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   function renderItemRow(item: CashLineItem) {
     return (
       <tr key={item.id} className={styles.tr}>
-        <td style={frozenStyle(0)} className="bg-white border-b border-gray-100 text-center">
+        <td style={frozenStyle("action")} className="bg-white border-b border-gray-100 text-center">
           <button type="button" onClick={() => handleRemoveItem(item)} className="text-gray-300 hover:text-red-600" title="이 행 삭제">×</button>
         </td>
-        <td style={frozenStyle(1)} className="bg-white border-b border-gray-100 px-1">
+        <td style={frozenStyle("memo")} className="bg-white border-b border-gray-100 px-1">
           {item.kind === "purchase" ? (
             // 상품매입 줄 — 적요 대신 도매 호수 (입고로 자동 기입되는 줄)
             <div className="px-2 text-[11px] text-gray-600 truncate"
@@ -414,7 +470,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               className={styles.gridInput} />
           )}
         </td>
-        <td style={frozenStyle(2)} className="bg-white border-b border-gray-100 px-1">
+        <td style={frozenStyle("name")} className="bg-white border-b border-gray-100 px-1">
           <CounterpartyCombobox
             id={`cmcell-${item.id}-name`}
             tenantId={tenantId} counterparties={counterparties}
@@ -425,25 +481,25 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             onKeyDownNav={e => handleNav(e, item.id, "name")}
           />
         </td>
-        <td style={frozenStyle(3)} className="bg-white border-b border-gray-100 px-1">
+        {showBankCols && <td style={frozenStyle("holder")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-holder`} defaultValue={item.counterparty?.account_holder ?? ""} placeholder="예금주" disabled={!item.counterparty_id}
             onBlur={e => saveCounterpartyField(item, "account_holder", e.target.value)}
             onKeyDown={e => handleNav(e, item.id, "holder")}
             className={styles.gridInput} />
-        </td>
-        <td style={frozenStyle(4)} className="bg-white border-b border-gray-100 px-1">
+        </td>}
+        {showBankCols && <td style={frozenStyle("bank")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-bank`} defaultValue={item.counterparty?.bank_name ?? ""} placeholder="은행" disabled={!item.counterparty_id}
             onBlur={e => saveCounterpartyField(item, "bank_name", e.target.value)}
             onKeyDown={e => handleNav(e, item.id, "bank")}
             className={styles.gridInput} />
-        </td>
-        <td style={frozenStyle(5)} className="bg-white border-b border-gray-100 px-1">
+        </td>}
+        {showBankCols && <td style={frozenStyle("account")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-account`} defaultValue={item.counterparty?.account_number ?? ""} placeholder="계좌번호" disabled={!item.counterparty_id}
             onBlur={e => saveCounterpartyField(item, "account_number", e.target.value)}
             onKeyDown={e => handleNav(e, item.id, "account")}
             className={styles.gridInput} />
-        </td>
-        <td style={frozenStyle(6)} className="bg-white border-b border-gray-100 px-1">
+        </td>}
+        <td style={frozenStyle("acct")} className="bg-white border-b border-gray-100 px-1">
           <AccountCombobox
             id={`cmcell-${item.id}-acct`}
             tenantId={tenantId} accounts={accounts} value={item.account?.name ?? ""}
@@ -454,7 +510,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             onKeyDownNav={e => handleNav(e, item.id, "acct")}
           />
         </td>
-        <td style={frozenStyle(7)} className="bg-white border-b border-gray-100 px-1">
+        <td style={frozenStyle("vat")} className="bg-white border-b border-gray-100 px-1">
           <select
             id={`cmcell-${item.id}-vat`}
             value={item.vat_type ?? ""}
@@ -465,7 +521,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             {VAT_TYPES.map(v => <option key={v} value={v}>{v}</option>)}
           </select>
         </td>
-        <td style={frozenStyle(8)} className="bg-white border-b border-gray-100 px-1">
+        <td style={frozenStyle("mgmt")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-mgmt`} defaultValue={item.management_tag ?? ""} placeholder="관리항목"
             onBlur={e => saveTextField(item, "management_tag", e.target.value)}
             onKeyDown={e => handleNav(e, item.id, "mgmt")}
@@ -486,7 +542,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 value={formatComma(cellValues[key] ?? "")}
                 readOnly={locked}
                 onChange={e => { if (!locked) updateCell(item.id, d, e.target.value); }}
-                onKeyDown={e => handleNav(e, item.id, String(d))}
+                onFocus={e => { editingCellRef.current = null; e.currentTarget.select(); }}
+                onKeyDown={e => handleDayKey(e, item.id, d)}
                 title={[locked ? "확정된 날 — 고치려면 날짜 위 [확정]을 풀어 주세요" : "", diff !== null ? `입고 금액과 다름 — 입고로 계산된 금액 ${formatComma(diff)}원` : ""].filter(Boolean).join(" · ") || undefined}
                 className={styles.gridInput + " text-right" + (locked ? " text-gray-600 cursor-not-allowed" : "") + (saveState[key] === "saving" ? " bg-gray-100" : saveState[key] === "error" ? " ring-1 ring-red-400" : diff !== null ? " ring-1 ring-orange-400 bg-orange-50" : "")}
               />
@@ -501,7 +558,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   function renderAddRowsButton(direction: "in" | "out" | "purchase") {
     return (
       <tr>
-        <td colSpan={FROZEN.length + days.length + 1} className="px-2 py-1.5 bg-white">
+        <td colSpan={COLS.length + days.length + 1} className="px-2 py-1.5 bg-white">
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => handleAddRows(direction)} disabled={addingRows === direction} className={styles.btnSmallGhost}>
               {addingRows === direction ? "추가 중…" : direction === "purchase" ? "+ 상품매입 3줄 추가" : "+ 5줄 추가"}
@@ -543,6 +600,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() - 1, 1))}>‹</button>
         <div className="text-sm font-bold text-black w-24 text-center">{label}</div>
         <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() + 1, 1))}>›</button>
+        <button type="button" className={styles.btnSmall} onClick={goToday} title="이번 달로 가서 오늘 날짜 칸을 보여줌">오늘</button>
+        <span className="text-[11px] text-gray-500">방향키로 칸 이동 · 칸에 들어가면 숫자 전체 선택(그대로 치면 덮어씀) · F2 = 칸 안에서 고치기</span>
       </div>
       <div className="flex items-center gap-2 mb-3">
         <button type="button" onClick={() => setCpPanelOpen(o => !o)} className="text-xs text-gray-400 hover:text-gray-700 underline underline-offset-2">거래처 관리</button>
@@ -644,15 +703,26 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       {tableErr ? null : loading ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (
-        <div className="overflow-x-auto border border-gray-200 rounded-lg">
+        <div ref={scrollBoxRef} className="overflow-auto max-h-[calc(100vh-150px)] border border-gray-200 rounded-lg"
+          style={{ scrollPaddingLeft: FROZEN_W + 4, scrollPaddingTop: 70 }}>
           <table className="text-xs border-collapse">
             <thead>
               <tr className="bg-gray-50">
-                {FROZEN.map((c, i) => (
-                  <th key={c.key} style={frozenStyle(i)} className={(i === 0 ? styles.thLeft : styles.th) + " bg-gray-50"}>{c.label}</th>
+                {COLS.map((c, i) => (
+                  <th key={c.key} style={{ ...frozenStyle(i), top: 0, zIndex: 4 }} className={(i === 0 ? styles.thLeft : styles.th) + " bg-gray-50"}>
+                    {c.label}
+                    {c.key === "name" && (
+                      <button type="button" onClick={toggleBankCols}
+                        title={showBankCols ? "예금주·은행·계좌번호 접기" : "예금주·은행·계좌번호 펼치기"}
+                        className="ml-1 px-1 leading-4 rounded border border-gray-400 text-gray-700 bg-white hover:bg-gray-100">
+                        {showBankCols ? "−" : "+"}
+                      </button>
+                    )}
+                  </th>
                 ))}
                 {days.map(d => (
-                  <th key={d} style={{ width: DAY_W, minWidth: DAY_W }} className={styles.th + " border-l border-gray-200"}>
+                  <th key={d} id={`cmday-${d}`} style={{ width: DAY_W, minWidth: DAY_W, position: "sticky", top: 0, zIndex: 3 }}
+                    className={styles.th + " border-l border-gray-200 " + (d === todayDay ? "bg-amber-100" : "bg-gray-50")}>
                     <div>{d}</div>
                     <div className="flex flex-col items-center gap-0.5 mt-0.5">
                       <button type="button" onClick={() => handleExcel(d)} disabled={purchaseDayTotal(d) <= 0}
@@ -711,7 +781,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               </tr>
 
               <tr className="bg-gray-50">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + FROZEN[TOTAL_IDX].width, zIndex: 2 }} colSpan={FROZEN.length}
+                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + COLS[TOTAL_IDX].width, zIndex: 2 }} colSpan={COLS.length}
                   className="bg-gray-50 px-2 py-1 text-sm font-bold text-green-700">입금</td>
                 <td colSpan={days.length + 1}></td>
               </tr>
@@ -726,7 +796,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               </tr>
 
               <tr className="bg-gray-50 border-t-2 border-gray-300">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + FROZEN[TOTAL_IDX].width, zIndex: 2 }} colSpan={FROZEN.length}
+                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX) + COLS[TOTAL_IDX].width, zIndex: 2 }} colSpan={COLS.length}
                   className="bg-gray-50 px-2 py-1 text-sm font-bold text-red-700">출금</td>
                 <td colSpan={days.length + 1}></td>
               </tr>
