@@ -154,21 +154,37 @@ export async function loadCounterpartyPlaces(retailSupplierIds: string[]): Promi
   return out;
 }
 
-// 정산예정액 줄 (마이그 252 cash_forecasts) — 메모용 숫자, 잔액·전표에 안 들어감. 키 = 일(1~31)
-export async function loadCashForecasts(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<number, number>; error: string | null }> {
+// 정산예정액 줄 (마이그 252·254) — 메모용 숫자, 잔액·전표에 안 들어감. 줄 여러 개(이름 고치기·추가·빼기)
+export interface ForecastLine { id: string; title: string }
+export async function loadForecastLines(tenantId: string): Promise<{ lines: ForecastLine[]; error: string | null }> {
+  const { data, error } = await supabase.from("cash_forecast_lines")
+    .select("id, title").eq("tenant_id", tenantId).eq("is_active", true).order("sort_order").order("created_at");
+  return { lines: (data ?? []) as ForecastLine[], error: error?.message ?? null };
+}
+export async function addForecastLine(tenantId: string, title: string): Promise<{ line: ForecastLine | null; error: string | null }> {
+  const { data, error } = await supabase.from("cash_forecast_lines")
+    .insert({ tenant_id: tenantId, title, sort_order: Date.now() % 1000000000 }).select("id, title").single();
+  return { line: (data ?? null) as ForecastLine | null, error: error?.message ?? null };
+}
+export async function updateForecastLine(id: string, patch: { title?: string; is_active?: boolean }): Promise<string | null> {
+  const { error } = await supabase.from("cash_forecast_lines").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
+}
+// 키 = "줄id:일"
+export async function loadCashForecasts(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<string, number>; error: string | null }> {
   const { data, error } = await supabase.from("cash_forecasts")
-    .select("txn_date, amount").eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
-  const map = new Map<number, number>();
-  for (const r of data ?? []) map.set(Number(r.txn_date.slice(-2)), Number(r.amount));
+    .select("line_id, txn_date, amount").eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
+  const map = new Map<string, number>();
+  for (const r of data ?? []) map.set(`${r.line_id}:${Number(r.txn_date.slice(-2))}`, Number(r.amount));
   return { map, error: error?.message ?? null };
 }
 
-export async function setCashForecast(tenantId: string, txnDate: string, amount: number): Promise<string | null> {
+export async function setCashForecast(tenantId: string, lineId: string, txnDate: string, amount: number): Promise<string | null> {
   const { error } = amount === 0
-    ? await supabase.from("cash_forecasts").delete().eq("tenant_id", tenantId).eq("txn_date", txnDate)
+    ? await supabase.from("cash_forecasts").delete().eq("line_id", lineId).eq("txn_date", txnDate)
     : await supabase.from("cash_forecasts").upsert(
-        { tenant_id: tenantId, txn_date: txnDate, amount, updated_at: new Date().toISOString() },
-        { onConflict: "tenant_id,txn_date" });
+        { tenant_id: tenantId, line_id: lineId, txn_date: txnDate, amount, updated_at: new Date().toISOString() },
+        { onConflict: "line_id,txn_date" });
   return error?.message ?? null;
 }
 

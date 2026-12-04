@@ -21,6 +21,7 @@ import {
   addBlankLineItems, updateCashLineItem, deactivateCashLineItem, updateCounterparty, deactivateCounterparty,
   loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
   loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace, loadCashForecasts, setCashForecast,
+  type ForecastLine, loadForecastLines, addForecastLine, updateForecastLine,
   type BankAccount, loadBankAccounts, createBankAccount, loadDayCloses, setDayClosed,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
@@ -99,7 +100,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     setExpenseOpenState(o => { const v = updater(o); localStorage.setItem("cm-open-expense", v ? "1" : "0"); return v; });
   }
   // 정산예정액 줄 (마이그 252) — 메모용, 잔액·합계에 안 들어감
-  const [forecasts, setForecasts] = useState<Record<number, string>>({});
+  const [forecasts, setForecasts] = useState<Record<string, string>>({});   // 키 "줄id:일"
+  const [forecastLines, setForecastLines] = useState<ForecastLine[]>([]);
   const [forecastErr, setForecastErr] = useState<string | null>(null);
   // 통장 탭 (마이그 253) — 통장마다 줄·기준잔액·확정이 따로. 처음엔 기본 통장
   const [banks, setBanks] = useState<BankAccount[]>([]);
@@ -138,7 +140,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const probe = await checkAccountingReady();
     setTableErr(probe);
     if (probe) { setLoading(false); return; }
-    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc, closes] = await Promise.all([
+    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc, fcLines, closes] = await Promise.all([
       loadAccounts(tenantId),
       loadCounterparties(tenantId),
       loadCashLineItems(tenantId, bankId),
@@ -147,11 +149,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       loadPurchaseCalc(tenantId, fromIso, toIso),
       supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
       loadCashForecasts(tenantId, fromIso, toIso),
+      loadForecastLines(tenantId),
       loadDayCloses(bankId, fromIso, toIso),
     ]);
     setClosedDays(closes);
-    setForecasts(Object.fromEntries(Array.from(fc.map, ([d, v]) => [d, String(v)])));
-    setForecastErr(fc.error);
+    setForecasts(Object.fromEntries(Array.from(fc.map, ([k, v]) => [k, String(v)])));
+    setForecastErr(fc.error ?? fcLines.error);
+    setForecastLines(fcLines.lines);
     setAccounts(accs);
     setCounterparties(cps);
     setItems(list);
@@ -418,10 +422,29 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const purchaseDayHasDiff = (d: number) => purchaseItems.some(i => purchaseDiff(i.id, d) !== null);
   const expenseDayTotal = (d: number) => outItems.reduce((s, i) => s + Number(cellValues[`${i.id}:${d}`] || 0), 0);
 
-  async function saveForecast(d: number) {
-    const amount = Number(parseSignedDigits(forecasts[d] ?? "") || "0");
-    const err = await setCashForecast(tenantId, dateForDay(d), amount);
+  async function saveForecast(lineId: string, d: number) {
+    const amount = Number(parseSignedDigits(forecasts[`${lineId}:${d}`] ?? "") || "0");
+    const err = await setCashForecast(tenantId, lineId, dateForDay(d), amount);
     if (err) setForecastErr(err);
+  }
+  async function handleAddForecastLine() {
+    const { line, error } = await addForecastLine(tenantId, "정산예정액");
+    if (error || !line) { setForecastErr(error ?? "줄 추가 실패"); return; }
+    setForecastLines(prev => [...prev, line]);
+    setTimeout(() => document.getElementById(`fc-title-${line.id}`)?.focus(), 50);
+  }
+  async function handleRenameForecastLine(line: ForecastLine, title: string) {
+    const t = title.trim() || "정산예정액";
+    if (t === line.title) return;
+    setForecastLines(prev => prev.map(l => l.id === line.id ? { ...l, title: t } : l));
+    const err = await updateForecastLine(line.id, { title: t });
+    if (err) setForecastErr(err);
+  }
+  async function handleRemoveForecastLine(line: ForecastLine) {
+    if (!confirm(`"${line.title}" 줄을 뺄까요? (적어 둔 숫자는 지워지지 않고 목록에서만 빠져요)`)) return;
+    const err = await updateForecastLine(line.id, { is_active: false });
+    if (err) { setForecastErr(err); return; }
+    setForecastLines(prev => prev.filter(l => l.id !== line.id));
   }
 
   // 날짜 위 [엑셀] — 그날 상품매입 칸 그대로 국민은행 대량이체 파일. 아무것도 확정·기록하지 않음.
@@ -748,27 +771,57 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               </tr>
             </thead>
             <tbody>
-              {/* 정산예정액 — 자유 입력 메모 줄. 입금·출금·잔액·전표와 무관 (마이그 252). 기본 통장에만 */}
-              {isDefaultBank && <tr className="bg-sky-50 border-b-2 border-gray-300">
-                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
-                  className="bg-sky-50 px-2 py-1 font-medium text-sky-900">
-                  정산예정액 <span className="font-normal text-gray-600">메모용 · 잔액에 안 들어감</span>
-                  {forecastErr && <span className="ml-2 text-red-600" title={forecastErr}>(저장 안 됨 — SQL 252 적용 필요)</span>}
-                </td>
-                <td style={frozenStyle(TOTAL_IDX)} className="bg-sky-50 text-right px-2 font-bold text-sky-900">
-                  {formatComma(days.reduce((s, d) => s + Number(forecasts[d] || 0), 0))}
-                </td>
-                {days.map(d => (
-                  <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 p-0.5">
-                    <input value={formatComma(forecasts[d] ?? "")}
-                      onChange={e => setForecasts(prev => ({ ...prev, [d]: parseSignedDigits(e.target.value) }))}
-                      onBlur={() => saveForecast(d)}
-                      onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                      className={styles.gridInput + " text-right"} />
+              {/* 정산예정액 — 자유 입력 메모 줄(여러 개). 입금·출금·잔액·전표와 무관 (마이그 252·254). 기본 통장에만 */}
+              {isDefaultBank && forecastLines.map((line, idx) => (
+                <tr key={line.id} className={"bg-sky-50" + (idx === forecastLines.length - 1 ? " border-b-2 border-gray-300" : " border-b border-sky-100")}>
+                  <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
+                    className="bg-sky-50 px-2 py-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => handleRemoveForecastLine(line)} title="이 줄 빼기" aria-label="이 줄 빼기"
+                        className="inline-flex items-center justify-center w-6 h-6 rounded border border-gray-300 bg-white text-base leading-none text-gray-600 hover:border-red-500 hover:text-red-600 hover:bg-red-50">×</button>
+                      <input id={`fc-title-${line.id}`} defaultValue={line.title}
+                        onFocus={e => e.currentTarget.select()}
+                        onBlur={e => handleRenameForecastLine(line, e.target.value)}
+                        onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                        className="w-48 px-1.5 py-0.5 text-xs font-medium text-sky-900 bg-white border border-sky-200 rounded focus:outline-none focus:ring-1 focus:ring-sky-500" />
+                      {idx === forecastLines.length - 1 && (
+                        <button type="button" onClick={handleAddForecastLine} title="정산예정 줄 추가"
+                          className="px-1.5 leading-5 text-xs rounded border border-sky-400 text-sky-800 bg-white hover:bg-sky-100">+ 줄</button>
+                      )}
+                      {idx === 0 && <span className="text-[11px] text-gray-600">메모용 · 잔액에 안 들어감</span>}
+                      {idx === 0 && forecastErr && <span className="text-[11px] text-red-600" title={forecastErr}>(저장 안 됨 — SQL 254 적용 필요)</span>}
+                    </div>
                   </td>
-                ))}
-                <td></td>
-              </tr>}
+                  <td style={frozenStyle(TOTAL_IDX)} className="bg-sky-50 text-right px-2 font-bold text-sky-900">
+                    {formatComma(days.reduce((s, d) => s + Number(forecasts[`${line.id}:${d}`] || 0), 0))}
+                  </td>
+                  {days.map(d => {
+                    const k = `${line.id}:${d}`;
+                    return (
+                      <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 p-0.5">
+                        <input value={formatComma(forecasts[k] ?? "")}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => setForecasts(prev => ({ ...prev, [k]: parseSignedDigits(e.target.value) }))}
+                          onBlur={() => saveForecast(line.id, d)}
+                          onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                          className={styles.gridInput + " text-right"} />
+                      </td>
+                    );
+                  })}
+                  <td></td>
+                </tr>
+              ))}
+              {isDefaultBank && forecastLines.length === 0 && (
+                <tr className="bg-sky-50 border-b-2 border-gray-300">
+                  <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX} className="bg-sky-50 px-2 py-1">
+                    <button type="button" onClick={handleAddForecastLine} disabled={!!forecastErr}
+                      className="px-1.5 leading-5 text-xs rounded border border-sky-400 text-sky-800 bg-white hover:bg-sky-100 disabled:opacity-40">+ 정산예정 줄</button>
+                    {forecastErr && <span className="ml-2 text-[11px] text-red-600" title={forecastErr}>SQL 254 적용 필요</span>}
+                  </td>
+                  <td colSpan={days.length + 2}></td>
+                </tr>
+              )}
+
               <tr className="bg-gray-50 border-b-2 border-gray-300">
 
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
