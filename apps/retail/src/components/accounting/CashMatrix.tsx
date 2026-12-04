@@ -20,7 +20,7 @@ import {
   loadAccounts, loadCounterparties, loadCashLineItems, loadCashEntries, setCashEntry,
   addBlankLineItems, updateCashLineItem, deactivateCashLineItem, updateCounterparty, deactivateCounterparty,
   loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
-  loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace,
+  loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace, loadCashForecasts, setCashForecast,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
 
@@ -72,7 +72,18 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   // 상품매입(마이그 251) — 입고로 계산된 금액, 거래처 호수, 묶음 펼침
   const [calc, setCalc] = useState<Map<string, number>>(new Map());
   const [places, setPlaces] = useState<Map<string, CounterpartyPlace>>(new Map());
-  const [purchaseOpen, setPurchaseOpen] = useState(false);
+  // 출금 묶음 펼침 — 상품매입 / 판관비. 마지막 상태를 이 브라우저에 기억
+  const [purchaseOpen, setPurchaseOpenState] = useState(() => typeof window !== "undefined" && localStorage.getItem("cm-open-purchase") === "1");
+  const [expenseOpen, setExpenseOpenState] = useState(() => typeof window === "undefined" || localStorage.getItem("cm-open-expense") !== "0");
+  function setPurchaseOpen(updater: (o: boolean) => boolean) {
+    setPurchaseOpenState(o => { const v = updater(o); localStorage.setItem("cm-open-purchase", v ? "1" : "0"); return v; });
+  }
+  function setExpenseOpen(updater: (o: boolean) => boolean) {
+    setExpenseOpenState(o => { const v = updater(o); localStorage.setItem("cm-open-expense", v ? "1" : "0"); return v; });
+  }
+  // 정산예정액 줄 (마이그 252) — 메모용, 잔액·합계에 안 들어감
+  const [forecasts, setForecasts] = useState<Record<number, string>>({});
+  const [forecastErr, setForecastErr] = useState<string | null>(null);
   const [storeName, setStoreName] = useState("");
   const [excelMsg, setExcelMsg] = useState<{ text: string; error?: boolean } | null>(null);
 
@@ -88,7 +99,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const probe = await checkAccountingReady();
     setTableErr(probe);
     if (probe) { setLoading(false); return; }
-    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes] = await Promise.all([
+    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc] = await Promise.all([
       loadAccounts(tenantId),
       loadCounterparties(tenantId),
       loadCashLineItems(tenantId),
@@ -96,7 +107,10 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       loadCashBalanceAnchor(tenantId),
       loadPurchaseCalc(tenantId, fromIso, toIso),
       supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
+      loadCashForecasts(tenantId, fromIso, toIso),
     ]);
+    setForecasts(Object.fromEntries(Array.from(fc.map, ([d, v]) => [d, String(v)])));
+    setForecastErr(fc.error);
     setAccounts(accs);
     setCounterparties(cps);
     setItems(list);
@@ -110,8 +124,15 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       const dayBefore = new Date(fromIso);
       dayBefore.setDate(dayBefore.getDate() - 1);
       const dayBeforeIso = dayBefore.toLocaleDateString("en-CA");
-      const delta = await loadNetCashDelta(tenantId, balAnchor.as_of_date, dayBeforeIso);
-      setOpeningBalance(balAnchor.amount + delta);
+      // 기준잔액 = 그날 마감(그날 입출금까지 반영된) 통장 잔액.
+      // 기준일이 이 달 시작 전이면 그 뒤 순증감을 더하고, 이 달 안·이후면 그 사이 순증감을 거꾸로 뺌.
+      if (balAnchor.as_of_date > dayBeforeIso) {
+        const delta = await loadNetCashDelta(tenantId, dayBeforeIso, balAnchor.as_of_date);
+        setOpeningBalance(balAnchor.amount - delta);
+      } else {
+        const delta = await loadNetCashDelta(tenantId, balAnchor.as_of_date, dayBeforeIso);
+        setOpeningBalance(balAnchor.amount + delta);
+      }
     } else {
       setOpeningBalance(null);
     }
@@ -153,8 +174,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const navRows = useMemo(() => [
     ...items.filter(i => i.direction === "in"),
     ...(purchaseOpen ? items.filter(i => i.direction === "out" && i.kind === "purchase") : []),
-    ...items.filter(i => i.direction === "out" && i.kind !== "purchase"),
-  ].map(i => ({ _key: i.id })), [items, purchaseOpen]);
+    ...(expenseOpen ? items.filter(i => i.direction === "out" && i.kind !== "purchase") : []),
+  ].map(i => ({ _key: i.id })), [items, purchaseOpen, expenseOpen]);
   const rowsRefForNav = useRef(navRows);
   useEffect(() => { rowsRefForNav.current = navRows; }, [navRows]);
   const handleNav = useCellNavigation({ rowsRef: rowsRefForNav, cellIdPrefix: "cmcell" });
@@ -270,6 +291,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     return expected === actual ? null : expected;
   }
   const purchaseDayHasDiff = (d: number) => purchaseItems.some(i => purchaseDiff(i.id, d) !== null);
+  const expenseDayTotal = (d: number) => outItems.reduce((s, i) => s + Number(cellValues[`${i.id}:${d}`] || 0), 0);
+
+  async function saveForecast(d: number) {
+    const amount = Number(parseSignedDigits(forecasts[d] ?? "") || "0");
+    const err = await setCashForecast(tenantId, dateForDay(d), amount);
+    if (err) setForecastErr(err);
+  }
 
   // 날짜 위 [엑셀] — 그날 상품매입 칸 그대로 국민은행 대량이체 파일. 아무것도 확정·기록하지 않음.
   function handleExcel(d: number) {
@@ -548,7 +576,29 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               </tr>
             </thead>
             <tbody>
+              {/* 정산예정액 — 자유 입력 메모 줄. 입금·출금·잔액·전표와 무관 (마이그 252) */}
+              <tr className="bg-sky-50 border-b-2 border-gray-300">
+                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
+                  className="bg-sky-50 px-2 py-1 font-medium text-sky-900">
+                  정산예정액 <span className="font-normal text-gray-600">메모용 · 잔액에 안 들어감</span>
+                  {forecastErr && <span className="ml-2 text-red-600" title={forecastErr}>(저장 안 됨 — SQL 252 적용 필요)</span>}
+                </td>
+                <td style={frozenStyle(TOTAL_IDX)} className="bg-sky-50 text-right px-2 font-bold text-sky-900">
+                  {formatComma(days.reduce((s, d) => s + Number(forecasts[d] || 0), 0))}
+                </td>
+                {days.map(d => (
+                  <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 p-0.5">
+                    <input value={formatComma(forecasts[d] ?? "")}
+                      onChange={e => setForecasts(prev => ({ ...prev, [d]: parseSignedDigits(e.target.value) }))}
+                      onBlur={() => saveForecast(d)}
+                      onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                      className={styles.gridInput + " text-right"} />
+                  </td>
+                ))}
+                <td></td>
+              </tr>
               <tr className="bg-gray-50 border-b-2 border-gray-300">
+
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
                   className="bg-gray-50 px-2 py-1 font-medium text-gray-600">기초잔액</td>
                 <td style={frozenStyle(TOTAL_IDX)} className="bg-gray-50 text-right px-2 font-bold text-black">
@@ -606,8 +656,27 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 </tr>
               )}
               {purchaseOpen && purchaseItems.map(renderItemRow)}
-              {outItems.map(renderItemRow)}
-              {renderAddRowsButton("out")}
+              {/* 판관비 — 상품매입 말고 나머지 출금 줄 */}
+              <tr className="bg-gray-50 border-b border-gray-200">
+                <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
+                  className="bg-gray-100 px-2 py-1">
+                  <button type="button" onClick={() => setExpenseOpen(o => !o)} aria-expanded={expenseOpen}
+                    className="text-xs font-bold text-black hover:underline">
+                    {expenseOpen ? "▼" : "▶"} 판관비 <span className="font-normal text-gray-600">{outItems.length}줄</span>
+                  </button>
+                </td>
+                <td style={frozenStyle(TOTAL_IDX)} className="bg-gray-100 text-right px-2 font-bold text-black">
+                  {formatComma(days.reduce((s, d) => s + expenseDayTotal(d), 0))}
+                </td>
+                {days.map(d => (
+                  <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className="border-l border-gray-200 text-right px-1 font-medium text-black">
+                    {expenseDayTotal(d) ? formatComma(expenseDayTotal(d)) : ""}
+                  </td>
+                ))}
+                <td></td>
+              </tr>
+              {expenseOpen && outItems.map(renderItemRow)}
+              {expenseOpen && renderAddRowsButton("out")}
               <tr className="border-t border-gray-200 bg-gray-50">
                 <td style={{ position: "sticky", left: 0, width: frozenLeft(TOTAL_IDX), zIndex: 2 }} colSpan={TOTAL_IDX}
                   className="bg-gray-50 px-2 py-1 font-medium text-red-700">출금합계</td>

@@ -153,6 +153,24 @@ export async function loadCounterpartyPlaces(retailSupplierIds: string[]): Promi
   return out;
 }
 
+// 정산예정액 줄 (마이그 252 cash_forecasts) — 메모용 숫자, 잔액·전표에 안 들어감. 키 = 일(1~31)
+export async function loadCashForecasts(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<number, number>; error: string | null }> {
+  const { data, error } = await supabase.from("cash_forecasts")
+    .select("txn_date, amount").eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
+  const map = new Map<number, number>();
+  for (const r of data ?? []) map.set(Number(r.txn_date.slice(-2)), Number(r.amount));
+  return { map, error: error?.message ?? null };
+}
+
+export async function setCashForecast(tenantId: string, txnDate: string, amount: number): Promise<string | null> {
+  const { error } = amount === 0
+    ? await supabase.from("cash_forecasts").delete().eq("tenant_id", tenantId).eq("txn_date", txnDate)
+    : await supabase.from("cash_forecasts").upsert(
+        { tenant_id: tenantId, txn_date: txnDate, amount, updated_at: new Date().toISOString() },
+        { onConflict: "tenant_id,txn_date" });
+  return error?.message ?? null;
+}
+
 // 상품매입 칸의 "입고로 계산된 금액" (마이그 251 purchase_cash_calc) — 키는 칸과 같은 "줄id:일"
 export async function loadPurchaseCalc(tenantId: string, fromIso: string, toIso: string): Promise<Map<string, number>> {
   const { data, error } = await supabase.from("purchase_cash_calc")
