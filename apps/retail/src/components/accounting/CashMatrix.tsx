@@ -630,42 +630,47 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
 
   return (
     <div>
-      {/* 통장 탭 — 통장마다 표가 따로 (줄·기준잔액·확정) */}
-      <div className="flex flex-wrap items-center gap-1 mb-3 border-b border-gray-200 pb-2">
-        {banks.map(b => (
-          <button key={b.id} type="button" onClick={() => setBankId(b.id)}
-            className={"px-3 py-1.5 text-xs rounded-t border-b-2 " + (b.id === bankId ? "border-black font-bold text-black" : "border-transparent text-gray-600 hover:text-black")}>
-            {b.name}{b.account_number ? ` ${b.account_number}` : ""}{b.is_default ? " (기본)" : ""}
-          </button>
-        ))}
-        {bankForm ? (
-          <span className="flex items-center gap-1 ml-2">
-            <input autoFocus placeholder="통장 이름 (예: 신한 추가)" value={bankForm.name} onChange={e => setBankForm({ ...bankForm, name: e.target.value })} className={styles.inputSm + " w-36"} />
-            <input placeholder="은행" value={bankForm.bank} onChange={e => setBankForm({ ...bankForm, bank: e.target.value })} className={styles.inputSm + " w-20"} />
-            <input placeholder="계좌번호" value={bankForm.number} onChange={e => setBankForm({ ...bankForm, number: e.target.value })} className={styles.inputSm + " w-36"} />
-            <button type="button" onClick={handleAddBank} className={styles.btnSmall}>추가</button>
-            <button type="button" onClick={() => setBankForm(null)} className={styles.btnSmallGhost}>취소</button>
-          </span>
-        ) : (
-          <button type="button" onClick={() => setBankForm({ name: "", bank: "", number: "" })}
-            disabled={!!bankErr} className={styles.btnSmallGhost + " ml-2 disabled:opacity-30"}>+ 통장 추가</button>
-        )}
-        {bankErr && <span className="text-xs text-red-600 ml-2" title={bankErr}>통장 목록을 못 불러옴 — SQL 253 적용 필요</span>}
+      {/* 한 줄 바 — 왼쪽: 통장 선택 · 가운데: ‹ 년월 › [오늘] · 오른쪽: 거래처 관리 · 잔액 설정(거의 처음 한 번) */}
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 mb-3 pb-2 border-b border-gray-200">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <select value={bankId ?? ""} onChange={e => setBankId(e.target.value)} disabled={banks.length === 0}
+            title="통장마다 표가 따로 (줄·기준잔액·확정)"
+            className={styles.inputSm + " max-w-[260px] font-medium"}>
+            {banks.map(b => (
+              <option key={b.id} value={b.id}>
+                {b.name}{b.account_number ? ` ${b.account_number}` : ""}{b.is_default ? " (기본)" : ""}
+              </option>
+            ))}
+          </select>
+          {!bankForm && (
+            <button type="button" onClick={() => setBankForm({ name: "", bank: "", number: "" })}
+              disabled={!!bankErr} className={styles.btnSmallGhost + " whitespace-nowrap disabled:opacity-30"}>+ 통장</button>
+          )}
+          {bankErr && <span className="text-xs text-red-600" title={bankErr}>통장 못 불러옴</span>}
+        </div>
+        <div className="flex items-center gap-2"
+          title="방향키로 칸 이동 · 칸에 들어가면 숫자 전체 선택(그대로 치면 덮어씀) · F2 = 칸 안에서 고치기">
+          <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() - 1, 1))} aria-label="이전 달">‹</button>
+          <div className="text-base font-bold text-black w-28 text-center">{label}</div>
+          <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() + 1, 1))} aria-label="다음 달">›</button>
+          <button type="button" className={styles.btnSmall} onClick={goToday} title="이번 달로 가서 오늘 날짜 칸을 보여줌">오늘</button>
+        </div>
+        <div className="flex items-center justify-end gap-2">
+          <button type="button" onClick={() => setCpPanelOpen(o => !o)} className="text-xs text-gray-500 hover:text-black underline underline-offset-2">거래처 관리</button>
+          <span className="text-xs text-gray-300">·</span>
+          <button type="button" onClick={() => setAnchorForm(o => !o)} className="text-xs text-gray-400 hover:text-gray-700 underline underline-offset-2">잔액 설정</button>
+        </div>
       </div>
-      {/* 월 이동(자주 누름)과 관리 버튼(가끔 누름)을 줄 자체를 분리 — 연타하다 실수로 안 눌리게 */}
-
-      <div className="flex items-center gap-3 mb-2">
-        <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() - 1, 1))}>‹</button>
-        <div className="text-sm font-bold text-black w-24 text-center">{label}</div>
-        <button type="button" className={styles.btnSmallGhost} onClick={() => onAnchorChange(a => new Date(a.getFullYear(), a.getMonth() + 1, 1))}>›</button>
-        <button type="button" className={styles.btnSmall} onClick={goToday} title="이번 달로 가서 오늘 날짜 칸을 보여줌">오늘</button>
-        <span className="text-[11px] text-gray-500">방향키로 칸 이동 · 칸에 들어가면 숫자 전체 선택(그대로 치면 덮어씀) · F2 = 칸 안에서 고치기</span>
-      </div>
-      <div className="flex items-center gap-2 mb-3">
-        <button type="button" onClick={() => setCpPanelOpen(o => !o)} className="text-xs text-gray-400 hover:text-gray-700 underline underline-offset-2">거래처 관리</button>
-        <span className="text-xs text-gray-300">·</span>
-        <button type="button" onClick={() => setAnchorForm(o => !o)} className="text-xs text-gray-400 hover:text-gray-700 underline underline-offset-2">통장 기준잔액 설정</button>
-      </div>
+      {bankForm && (
+        <div className={styles.cardSm + " mb-3 flex items-center gap-1.5"}>
+          <span className="text-xs text-gray-600">통장 추가</span>
+          <input autoFocus placeholder="통장 이름 (예: 신한 추가)" value={bankForm.name} onChange={e => setBankForm({ ...bankForm, name: e.target.value })} className={styles.inputSm + " w-40"} />
+          <input placeholder="은행" value={bankForm.bank} onChange={e => setBankForm({ ...bankForm, bank: e.target.value })} className={styles.inputSm + " w-24"} />
+          <input placeholder="계좌번호" value={bankForm.number} onChange={e => setBankForm({ ...bankForm, number: e.target.value })} className={styles.inputSm + " w-40"} />
+          <button type="button" onClick={handleAddBank} className={styles.btnSmall}>추가</button>
+          <button type="button" onClick={() => setBankForm(null)} className={styles.btnSmallGhost}>취소</button>
+        </div>
+      )}
       {anchorForm && (
         <div className={styles.cardSm + " mb-3 flex items-center gap-2"}>
           <span className="text-xs text-gray-500">이 날짜의</span>
