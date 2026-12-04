@@ -19,7 +19,8 @@ import {
   type Account, type Counterparty, type CashLineItem, type VatType, VAT_TYPES,
   loadAccounts, loadCounterparties, loadCashLineItems, loadCashEntries, setCashEntry,
   addBlankLineItems, updateCashLineItem, deactivateCashLineItem, updateCounterparty, deactivateCounterparty,
-  loadCashBalanceAnchor, setCashBalanceAnchor, loadNetCashDelta, checkAccountingReady, monthRange,
+  setCashBalanceAnchor, monthRange, loadCashSummary, type DaySum, loadTransferRows,
+  loadPurchaseSyncFrom, setPurchaseSyncFrom,
   loadPurchaseCalc, loadCounterpartyPlaces, type CounterpartyPlace, loadCashForecasts, setCashForecast,
   type ForecastLine, loadForecastLines, addForecastLine, updateForecastLine,
   type CashGroup, type CashGroupKey, loadCashGroups,
@@ -78,25 +79,6 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const topBarRef = useRef<HTMLDivElement>(null);
   const [boxMaxH, setBoxMaxH] = useState<number | null>(null);
   const [tableW, setTableW] = useState(0);
-  useEffect(() => {
-    const box = scrollBoxRef.current;
-    if (!box) return;
-    let raf = 0;
-    const measure = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const top = box.getBoundingClientRect().top + window.scrollY;
-        setBoxMaxH(Math.max(320, window.innerHeight - top - 12));
-        setTableW(box.scrollWidth);
-      });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(box);
-    if (box.firstElementChild) ro.observe(box.firstElementChild);
-    window.addEventListener("resize", measure);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener("resize", measure); };
-  });
   const syncingScroll = useRef(false);
   function syncScroll(from: "top" | "box") {
     if (syncingScroll.current) { syncingScroll.current = false; return; }
@@ -118,7 +100,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [anchorForm, setAnchorForm] = useState(false);
   const [anchorDate, setAnchorDate] = useState(() => todayKst());
   const [anchorAmount, setAnchorAmount] = useState("");
+  // 불러오기 실패 — 0원·빈 표로 조용히 넘어가지 않고 표 위에 알림
   const [tableErr, setTableErr] = useState<string | null>(null);
+  // 잔액·입출금 날짜별 합계 = DB 계산 (마이그 256 cash_month_summary·cash_opening_balance)
+  const [summary, setSummary] = useState<Map<number, DaySum>>(new Map());
+  const [summaryErr, setSummaryErr] = useState<string | null>(null);
+  // 입고 자동 기입 시작일 (마이그 256 accounting_settings)
+  const [syncFrom, setSyncFrom] = useState<string>("");
   const [cpPanelOpen, setCpPanelOpen] = useState(false);
   const [cpOnlyNoAccount, setCpOnlyNoAccount] = useState(false);
   // 상품매입(마이그 251) — 입고로 계산된 금액, 거래처 호수, 묶음 펼침
@@ -154,15 +142,35 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [closedDays, setClosedDays] = useState<Set<number>>(new Set());
   const bank = banks.find(b => b.id === bankId) ?? null;
   const isDefaultBank = !!bank?.is_default;
+  // 표 상자 높이·위쪽 스크롤바 폭 재기
+  useEffect(() => {
+    const box = scrollBoxRef.current;
+    if (!box) return;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const top = box.getBoundingClientRect().top + window.scrollY;
+        setBoxMaxH(Math.max(320, window.innerHeight - top - 12));
+        setTableW(box.scrollWidth);
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    if (box.firstElementChild) ro.observe(box.firstElementChild);
+    window.addEventListener("resize", measure);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener("resize", measure); };
+    // 표가 새로 그려질 때만 다시 담 (매 렌더마다 X) — 크기 변화는 ResizeObserver 가 잡음
+  }, [loading, bankId]);
   const [storeName, setStoreName] = useState("");
   const [excelMsg, setExcelMsg] = useState<{ text: string; error?: boolean } | null>(null);
 
   const itemsRef = useRef<CashLineItem[]>([]);
   useEffect(() => { itemsRef.current = items; }, [items]);
-  const anchorRef = useRef(anchor);
-  useEffect(() => { anchorRef.current = anchor; }, [anchor]);
-  const cellValuesRef = useRef(cellValues);
-  useEffect(() => { cellValuesRef.current = cellValues; }, [cellValues]);
+  // 칸 자동저장은 "줄id|YYYY-MM-DD" 로 — 저장 전에 달을 넘겨도 친 날짜에 그대로 저장됨 (점검 12-04 ①)
+  const pendingRef = useRef(new Map<string, string>());
+  const saveKey = (itemId: string, d: number) => `${itemId}|${fromIso.slice(0, 8)}${String(d).padStart(2, "0")}`;
 
   const loadBanks = useCallback(async (pick?: string) => {
     const { banks: list, error } = await loadBankAccounts(tenantId);
@@ -177,55 +185,54 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }, [tenantId]);
   useEffect(() => { loadBanks(); }, [loadBanks]);
 
+  // DB 가 계산한 잔액·날짜별 합계만 다시 받음 (칸 저장 뒤마다)
+  const refreshSummary = useCallback(async () => {
+    if (!bankId) return;
+    const s = await loadCashSummary(bankId, fromIso, toIso);
+    setSummary(s.byDay);
+    setOpeningBalance(s.opening);
+    setSummaryErr(s.error);
+  }, [bankId, fromIso, toIso]);
+
   const loadAll = useCallback(async () => {
     if (!bankId) return;
     setLoading(true);
-    const probe = await checkAccountingReady();
-    setTableErr(probe);
-    if (probe) { setLoading(false); return; }
-    const [accs, cps, list, cells, balAnchor, calcMap, tenantRes, fc, fcLines, grp, closes] = await Promise.all([
+    const [accs, cps, cells, calcMap, tenantRes, fc, fcLines, grp, closes, sum, sync] = await Promise.all([
       loadAccounts(tenantId),
       loadCounterparties(tenantId),
-      loadCashLineItems(tenantId, bankId),
-      loadCashEntries(tenantId, fromIso, toIso),
-      loadCashBalanceAnchor(bankId),
+      loadCashEntries(bankId, fromIso, toIso),
       loadPurchaseCalc(tenantId, fromIso, toIso),
       supabase.from("tenants").select("store_name, company_name").eq("id", tenantId).maybeSingle(),
       loadCashForecasts(tenantId, fromIso, toIso),
       loadForecastLines(tenantId),
       loadCashGroups(tenantId),
       loadDayCloses(bankId, fromIso, toIso),
+      loadCashSummary(bankId, fromIso, toIso),
+      loadPurchaseSyncFrom(tenantId),
     ]);
-    setClosedDays(closes);
+    // 줄 = 쓰는 줄 + 지운 줄 중 이 달 숫자가 있는 줄 (잔액은 DB 가 지운 줄 숫자까지 세므로 화면도 같이 보여야 맞음)
+    const lineIdsWithEntries = Array.from(cells.map.keys(), k => k.split(":")[0]);
+    const lines = await loadCashLineItems(tenantId, bankId, lineIdsWithEntries);
+    const err = [lines.error, cells.error, calcMap.error, closes.error, grp.error].filter(Boolean)[0] ?? null;
+    setTableErr(err);
+    setSummary(sum.byDay);
+    setOpeningBalance(sum.opening);
+    setSummaryErr(sum.error);
+    setSyncFrom(sync.date);
+    setClosedDays(closes.days);
     setForecasts(Object.fromEntries(Array.from(fc.map, ([k, v]) => [k, String(v)])));
     setForecastErr(fc.error ?? fcLines.error);
     setForecastLines(fcLines.lines);
     setGroups(grp.groups);
     setAccounts(accs);
     setCounterparties(cps);
-    setItems(list);
-    setCalc(calcMap);
+    setItems(lines.items);
+    setCalc(calcMap.map);
     setStoreName(tenantRes.data?.store_name || tenantRes.data?.company_name || "");
     setPlaces(await loadCounterpartyPlaces(cps.map(c => c.retail_supplier_id ?? "").filter(Boolean)));
     const vals: Record<string, string> = {};
-    for (const [key, amount] of cells) vals[key] = String(amount);
+    for (const [key, amount] of cells.map) vals[key] = String(amount);
     setCellValues(vals);
-    if (balAnchor) {
-      const dayBefore = new Date(fromIso);
-      dayBefore.setDate(dayBefore.getDate() - 1);
-      const dayBeforeIso = dayBefore.toLocaleDateString("en-CA");
-      // 기준잔액 = 그날 마감(그날 입출금까지 반영된) 통장 잔액.
-      // 기준일이 이 달 시작 전이면 그 뒤 순증감을 더하고, 이 달 안·이후면 그 사이 순증감을 거꾸로 뺌.
-      if (balAnchor.as_of_date > dayBeforeIso) {
-        const delta = await loadNetCashDelta(tenantId, bankId, dayBeforeIso, balAnchor.as_of_date);
-        setOpeningBalance(balAnchor.amount - delta);
-      } else {
-        const delta = await loadNetCashDelta(tenantId, bankId, balAnchor.as_of_date, dayBeforeIso);
-        setOpeningBalance(balAnchor.amount + delta);
-      }
-    } else {
-      setOpeningBalance(null);
-    }
     setLoading(false);
   }, [tenantId, bankId, fromIso, toIso]);
   useEffect(() => { loadAll(); }, [loadAll]);
@@ -284,7 +291,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     if (!bankId || closingBusy.current) return;
     closingBusy.current = true;
     const closing = !closedDays.has(d);
-    const err = await setDayClosed(tenantId, bankId, dateForDay(d), closing);
+    const err = await setDayClosed(tenantId, bankId, isoOf(d), closing);
     closingBusy.current = false;
     if (err) { setExcelMsg({ text: `확정 ${closing ? "" : "해제 "}실패: ${err}`, error: true }); return; }
     setClosedDays(prev => { const next = new Set(prev); if (closing) next.add(d); else next.delete(d); return next; });
@@ -300,25 +307,38 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     loadAll();
   }
 
-  function dateForDay(day: number): string {
-    const a = anchorRef.current;
-    return `${a.getFullYear()}-${String(a.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  // 지금 보는 달의 d일 "YYYY-MM-DD"
+  function isoOf(day: number): string {
+    return `${fromIso.slice(0, 8)}${String(day).padStart(2, "0")}`;
   }
 
+  // 칸 저장 — 키 "줄id|날짜". 값은 pendingRef 에서 (달을 넘겨 화면 값이 바뀌어도 친 값 그대로)
+  const summaryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { saveState, scheduleAutosave } = useRowAutosave({
     saveRow: async (key) => {
-      const [itemId, dayStr] = key.split(":");
-      if (!itemsRef.current.find(i => i.id === itemId)) return { ok: true };
-      const amount = Number(parseSignedDigits(cellValuesRef.current[key] ?? "0") || "0");
-      const ok = await setCashEntry(tenantId, itemId, dateForDay(Number(dayStr)), amount);
-      return { ok };
+      const [itemId, date] = key.split("|");
+      const text = pendingRef.current.get(key);
+      if (text === undefined) return { ok: true };
+      const amount = Number(parseSignedDigits(text) || "0");
+      const err = await setCashEntry(tenantId, itemId, date, amount);
+      if (err) {
+        setExcelMsg({ text: `${date} 칸 저장 실패: ${err}`, error: true });
+        return { ok: false };
+      }
+      if (pendingRef.current.get(key) === text) pendingRef.current.delete(key);
+      // 잔액·날짜별 합계는 DB 에서 다시 (여러 칸 연달아 쳐도 한 번만)
+      if (summaryTimer.current) clearTimeout(summaryTimer.current);
+      summaryTimer.current = setTimeout(() => { refreshSummary(); }, 400);
+      return { ok: true };
     },
   });
 
   // 음수 허용 — 반제/환입처럼 그날 셀에 마이너스 금액을 넣어야 하는 경우.
   function updateCell(itemId: string, day: number, text: string) {
-    const key = `${itemId}:${day}`;
-    setCellValues(prev => ({ ...prev, [key]: parseSignedDigits(text) }));
+    const digits = parseSignedDigits(text);
+    setCellValues(prev => ({ ...prev, [`${itemId}:${day}`]: digits }));
+    const key = saveKey(itemId, day);
+    pendingRef.current.set(key, digits);
     scheduleAutosave(key);
   }
 
@@ -357,16 +377,26 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     setItems(prev => prev.map(i => i.id === id ? { ...i, ...patch } : i));
   }
 
+  // 줄 저장 — 실패하면 화면을 원래대로 되돌리고 알림 (화면과 DB 가 어긋나지 않게, 점검 12-04 ②)
+  async function saveLine(item: CashLineItem, patch: Parameters<typeof updateCashLineItem>[1], localPatch: Partial<CashLineItem>) {
+    const before: Partial<CashLineItem> = Object.fromEntries(Object.keys(localPatch).map(k => [k, item[k as keyof CashLineItem]]));
+    patchItemLocal(item.id, localPatch);
+    const err = await updateCashLineItem(item.id, patch);
+    if (err) {
+      patchItemLocal(item.id, before);
+      setExcelMsg({ text: `줄 저장 실패 (원래대로 되돌림): ${err}`, error: true });
+    }
+  }
+
   function saveAccountForItem(item: CashLineItem, accountId: string, accountName: string) {
     const acc = accounts.find(a => a.id === accountId);
-    patchItemLocal(item.id, { account_id: accountId, account: acc ? { code: acc.code, name: acc.name, gubun: acc.gubun } : { code: 0, name: accountName, gubun: "판관비" } });
-    updateCashLineItem(item.id, { account_id: accountId });
+    saveLine(item, { account_id: accountId },
+      { account_id: accountId, account: acc ? { code: acc.code, name: acc.name, gubun: acc.gubun } : { code: 0, name: accountName, gubun: "판관비" } });
   }
 
   function saveCounterpartyForItem(item: CashLineItem, cpId: string, cpName: string) {
     if (!cpId) { // 지우고 나간 경우 — 실제로 연결 해제(저장)
-      patchItemLocal(item.id, { counterparty_id: null, counterparty: null });
-      updateCashLineItem(item.id, { counterparty_id: null });
+      saveLine(item, { counterparty_id: null }, { counterparty_id: null, counterparty: null });
       return;
     }
     // 상품매입은 거래처마다 한 줄 — 이미 그 거래처 줄이 있으면 그 줄에 적도록 안내 (DB 도 막음)
@@ -379,9 +409,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       }
     }
     const cp = counterparties.find(c => c.id === cpId);
-    patchItemLocal(item.id, { counterparty_id: cpId, counterparty: cp ?? { id: cpId, name: cpName, account_holder: null, bank_name: null, account_number: null, memo: null } });
-
-    updateCashLineItem(item.id, { counterparty_id: cpId });
+    saveLine(item, { counterparty_id: cpId },
+      { counterparty_id: cpId, counterparty: cp ?? { id: cpId, name: cpName, account_holder: null, bank_name: null, account_number: null, memo: null } });
   }
 
   // 예금주·은행·계좌는 거래처(DB) 한 곳에 저장 — 같은 거래처를 쓰는 모든 줄·거래처 관리·엑셀이 같은 값을 씀
@@ -397,19 +426,24 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
 
   function saveTextField(item: CashLineItem, field: "management_tag" | "memo", value: string) {
-    updateCashLineItem(item.id, { [field]: value || null });
+    const v = value.trim() || null;
+    if ((item[field] ?? null) === v) return;
+    saveLine(item, { [field]: v } as Parameters<typeof updateCashLineItem>[1], { [field]: v });
   }
 
   function saveVatType(item: CashLineItem, value: string) {
     const vat_type = (value || null) as VatType | null;
-    patchItemLocal(item.id, { vat_type });
-    updateCashLineItem(item.id, { vat_type });
+    saveLine(item, { vat_type }, { vat_type });
   }
 
   async function handleRemoveItem(item: CashLineItem) {
-    if (!confirm(`"${item.memo || item.counterparty?.name || "(이름 없음)"}" 행을 목록에서 지울까요? 이미 입력된 지난 달 숫자는 그대로 남아요.`)) return;
-    await deactivateCashLineItem(item.id);
-    setItems(prev => prev.filter(i => i.id !== item.id));
+    const hasNumbers = days.some(d => Number(cellValues[`${item.id}:${d}`] || 0) !== 0);
+    if (!confirm(`"${item.memo || item.counterparty?.name || "(이름 없음)"}" 행을 목록에서 지울까요?`
+      + (hasNumbers ? "\n\n이 달에 숫자가 있어서, 지워도 이 달엔 '지운 줄'로 계속 보여요 (통장에서 실제로 움직인 돈이라 잔액에 들어감). 숫자를 먼저 비우면 완전히 빠져요." : "\n이미 입력된 지난 달 숫자는 그대로 남아요."))) return;
+    const err = await deactivateCashLineItem(item.id);
+    if (err) { setExcelMsg({ text: `줄 지우기 실패: ${err}`, error: true }); return; }
+    if (hasNumbers) patchItemLocal(item.id, { is_active: false });
+    else setItems(prev => prev.filter(i => i.id !== item.id));
   }
 
   // 10원 미만 버림 — 바꾸면 DB 가 이 거래처 상품매입 계산 금액을 다시 맞춤(손으로 고친 칸은 그대로)
@@ -420,17 +454,28 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     loadAll();
   }
 
-  function saveCounterpartyMaster(cp: Counterparty, field: "name" | "account_holder" | "bank_name" | "account_number" | "phone" | "memo", value: string) {
-    const patch = { [field]: value || null };
+  // 거래처 정보는 DB 한 곳 — 이름을 바꾸면 DB 가 연결된 주문 줄 거래처 이름도 같이 바꿈(256). 실패하면 되돌림
+  async function saveCounterpartyMaster(cp: Counterparty, field: "name" | "account_holder" | "bank_name" | "account_number" | "phone" | "memo", value: string) {
+    const v = value.trim() || null;
+    if (field === "name" && !v) return;
+    if ((cp[field] ?? null) === v) return;
+    const patch = { [field]: v };
+    const undo = { [field]: cp[field] ?? null };
     setCounterparties(prev => prev.map(c => c.id === cp.id ? { ...c, ...patch } : c));
     // 이미 이 거래처를 물고 있는 행들도 화면에 바로 반영
     setItems(prev => prev.map(i => i.counterparty?.id === cp.id ? { ...i, counterparty: { ...i.counterparty!, ...patch } } : i));
-    updateCounterparty(cp.id, patch);
+    const err = await updateCounterparty(cp.id, patch);
+    if (err) {
+      setCounterparties(prev => prev.map(c => c.id === cp.id ? { ...c, ...undo } : c));
+      setItems(prev => prev.map(i => i.counterparty?.id === cp.id ? { ...i, counterparty: { ...i.counterparty!, ...undo } } : i));
+      setExcelMsg({ text: `거래처 저장 실패 (원래대로 되돌림): ${err.includes("duplicate") ? "같은 이름의 거래처가 이미 있어요" : err}`, error: true });
+    }
   }
 
   async function handleRemoveCounterparty(cp: Counterparty) {
     if (!confirm(`"${cp.name}" 거래처를 목록에서 지울까요? 이미 연결된 행의 숫자는 그대로 남아요.`)) return;
-    await deactivateCounterparty(cp.id);
+    const err = await deactivateCounterparty(cp.id);
+    if (err) { setExcelMsg({ text: `거래처 지우기 실패: ${err}`, error: true }); return; }
     setCounterparties(prev => prev.filter(c => c.id !== cp.id));
   }
 
@@ -440,7 +485,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const purchase = g.system_key === "purchase";
     setAddingRows(g.id);
     setAddRowsErr(null);
-    const stock = accounts.find(a => a.name === "재고자산");
+    const stock = accounts.find(a => a.system_key === "inventory");   // 이름이 아니라 system_key 로 (256)
     const base = { bank_account_id: bankId ?? undefined, ...(g.id.startsWith("sys:") ? {} : { group_id: g.id }) };
     const { items: created, error } = purchase
       ? await addBlankLineItems(tenantId, "out", 3, { ...base, kind: "purchase", account_id: stock?.id ?? null, vat_type: "과세", memo: "상품매입" })
@@ -456,8 +501,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
 
   const rowTotal = (itemId: string) => days.reduce((s, d) => s + Number(cellValues[`${itemId}:${d}`] || 0), 0);
-  const dayTotal = (day: number, direction: "in" | "out") =>
-    items.filter(i => i.direction === direction).reduce((s, i) => s + Number(cellValues[`${i.id}:${day}`] || 0), 0);
+  // 입금·출금 날짜별 합계와 잔액은 DB 계산값 (summary) — 저장 직후 0.4초 뒤 다시 받음
+  const dayTotal = (day: number, direction: "in" | "out") => summary.get(day)?.[direction] ?? 0;
   const grand = (direction: "in" | "out") => days.reduce((s, d) => s + dayTotal(d, direction), 0);
 
   // 기초/기말잔액 — 통장 기준잔액 + 그날까지 순증감 누적. 기준잔액 미설정 시 표시 안 함.
@@ -493,7 +538,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
 
   async function saveForecast(lineId: string, d: number) {
     const amount = Number(parseSignedDigits(forecasts[`${lineId}:${d}`] ?? "") || "0");
-    const err = await setCashForecast(tenantId, lineId, dateForDay(d), amount);
+    const err = await setCashForecast(tenantId, lineId, isoOf(d), amount);
     if (err) setForecastErr(err);
   }
   async function handleAddForecastLine() {
@@ -516,22 +561,29 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     setForecastLines(prev => prev.filter(l => l.id !== line.id));
   }
 
-  // 날짜 위 [엑셀] — 그날 상품매입 칸 그대로 국민은행 대량이체 파일. 아무것도 확정·기록하지 않음.
-  function handleExcel(d: number) {
+  // 날짜 위 [엑셀] — DB 에 저장된 그날 상품매입 칸으로 국민은행 대량이체 파일 (화면 값 아님). 아무것도 확정·기록하지 않음.
+  // 아직 저장 안 됐거나 저장 실패한 칸이 그날에 있으면 막음 (점검 12-04 ⑥)
+  async function handleExcel(d: number) {
+    if (!bankId) return;
+    const date = isoOf(d);
+    const unsaved = Array.from(pendingRef.current.keys()).filter(k => k.endsWith(`|${date}`));
+    const failed = Object.entries(saveState).filter(([k, st]) => k.endsWith(`|${date}`) && st === "error");
+    if (unsaved.length > 0 || failed.length > 0) {
+      setExcelMsg({ text: `${d}일에 아직 저장 안 된 칸(${unsaved.length})·저장 실패 칸(${failed.length})이 있어요 — 저장된 뒤 다시 눌러 주세요`, error: true });
+      return;
+    }
+    const src = await loadTransferRows(bankId, date);
+    if (src.error) { setExcelMsg({ text: `엑셀 만들기 실패: ${src.error}`, error: true }); return; }
     const rows: TransferRow[] = [];
     const skipped: string[] = [];
-    for (const item of purchaseItems) {
-      const amount = Number(cellValues[`${item.id}:${d}`] || 0);
-      if (amount <= 0) continue;
-      const cp = item.counterparty;
-      const code = cp?.bank_name ? bankCode(cp.bank_name) : null;
-      if (!cp || !code || !cp.account_number || !cp.account_holder) {
-        skipped.push(`${cp?.name ?? "(거래처 없음)"} ${formatComma(amount)}원`);
+    for (const r of src.rows) {
+      const code = r.bank_name ? bankCode(r.bank_name) : null;
+      if (!code || !r.account_number || !r.account_holder) {
+        skipped.push(`${r.counterparty ?? "(거래처 없음)"} ${formatComma(r.amount)}원`);
         continue;
       }
-      rows.push({ code, account: cp.account_number, amount, holder: cp.account_holder, receiverMemo: storeName, senderMemo: cp.name });
+      rows.push({ code, account: r.account_number, amount: r.amount, holder: r.account_holder, receiverMemo: storeName, senderMemo: r.counterparty ?? "" });
     }
-    const date = dateForDay(d);
     if (rows.length > 0) downloadTransferFile(rows, date);
     const total = rows.reduce((s, r) => s + r.amount, 0);
     setExcelMsg(rows.length === 0 && skipped.length === 0
@@ -544,11 +596,17 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   }
 
   function renderItemRow(item: CashLineItem) {
+    // 지운 줄인데 이 달에 숫자가 있는 줄 — 잔액에 들어가니 보이게 두되 회색·읽기 전용
+    const removed = item.is_active === false;
     return (
-      <tr key={item.id} className={styles.tr}>
+      <tr key={item.id} className={styles.tr + (removed ? " opacity-60" : "")}>
         <td style={frozenStyle("action")} className="bg-white border-b border-gray-100 text-center">
-          <button type="button" onClick={() => handleRemoveItem(item)} title="이 행 삭제" aria-label="이 행 삭제"
-            className="inline-flex items-center justify-center w-6 h-6 rounded border border-gray-300 bg-white text-base leading-none text-gray-600 hover:border-red-500 hover:text-red-600 hover:bg-red-50">×</button>
+          {removed ? (
+            <span className="text-[10px] text-gray-500" title="지운 줄 — 이 달 숫자가 있어서 보임. 숫자를 비우면 다음부터 안 보여요">지운 줄</span>
+          ) : (
+            <button type="button" onClick={() => handleRemoveItem(item)} title="이 행 삭제" aria-label="이 행 삭제"
+              className="inline-flex items-center justify-center w-6 h-6 rounded border border-gray-300 bg-white text-base leading-none text-gray-600 hover:border-red-500 hover:text-red-600 hover:bg-red-50">×</button>
+          )}
         </td>
         <td style={frozenStyle("memo")} className="bg-white border-b border-gray-100 px-1">
           {item.kind === "purchase" ? (
@@ -641,7 +699,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 onFocus={e => { editingCellRef.current = null; e.currentTarget.select(); }}
                 onKeyDown={e => handleDayKey(e, item.id, d)}
                 title={[locked ? "확정된 날 — 고치려면 날짜 위 [확정]을 풀어 주세요" : "", diff !== null ? `입고 금액과 다름 — 입고로 계산된 금액 ${formatComma(diff)}원` : ""].filter(Boolean).join(" · ") || undefined}
-                className={styles.gridInput + " text-right" + (locked ? " text-gray-600 cursor-not-allowed" : "") + (saveState[key] === "saving" ? " bg-gray-100" : saveState[key] === "error" ? " ring-1 ring-red-400" : diff !== null ? " ring-1 ring-orange-400 bg-orange-50" : "")}
+                className={styles.gridInput + " text-right" + (locked ? " text-gray-600 cursor-not-allowed" : "") + (saveState[saveKey(item.id, d)] === "saving" ? " bg-gray-100" : saveState[saveKey(item.id, d)] === "error" ? " ring-1 ring-red-400" : diff !== null ? " ring-1 ring-orange-400 bg-orange-50" : "")}
               />
             </td>
           );
@@ -776,6 +834,15 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           <input value={formatComma(anchorAmount)} onChange={e => setAnchorAmount(parseDigits(e.target.value))} className={styles.inputSm + " text-right w-32"} placeholder="금액" />
           <button type="button" onClick={handleSaveAnchor} className={styles.btnPrimary}>저장</button>
           <span className="text-xs text-gray-400">이후 모든 달의 기초/기말잔액이 이 기준으로 재계산돼요</span>
+          <span className="mx-2 h-5 border-l border-gray-200" />
+          <span className="text-xs text-gray-600" title="이 날 이후 입고만 회계 상품매입에 자동으로 들어갑니다. 1/1 베타 종료 때 2027-01-01 로">입고 자동 기입 시작일</span>
+          <input type="date" value={syncFrom} onChange={e => setSyncFrom(e.target.value)}
+            onBlur={async e => {
+              if (!e.target.value) return;
+              const err = await setPurchaseSyncFrom(tenantId, e.target.value);
+              setExcelMsg(err ? { text: `시작일 저장 실패: ${err}`, error: true } : { text: `입고 자동 기입 시작일: ${e.target.value} (그 전 입고는 회계에 안 들어감)` });
+            }}
+            className={styles.inputSm} />
         </div>
       )}
       {cpPanelOpen && (
@@ -851,16 +918,16 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           <button type="button" onClick={() => setExcelMsg(null)} className="text-gray-500 hover:text-black">닫기</button>
         </div>
       )}
-      {tableErr && (
+      {(tableErr || summaryErr) && (
         <div className={styles.msgError + " mb-3"}>
-          회계 테이블에 접근할 수 없어요 — 마이그레이션(225)이 적용 안 됐을 수 있어요. 원본 에러: {tableErr}
+          불러오기 실패 — 표의 숫자·잔액이 틀릴 수 있어요. 새로고침해 보세요. ({tableErr ?? summaryErr})
         </div>
       )}
-      {!tableErr && openingBalance === null && (
+      {!tableErr && !summaryErr && openingBalance === null && (
         <div className={styles.msgWarn + " mb-3"}>통장 기준잔액이 아직 설정 안 됐어요 — 위에서 아무 날짜의 실제 통장 잔액을 한 번 입력해주세요. 그래야 기초/기말잔액이 표시돼요.</div>
       )}
 
-      {tableErr ? null : loading ? (
+      {loading ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (
         <>

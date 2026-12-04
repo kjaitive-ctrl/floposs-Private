@@ -6,6 +6,7 @@
 // [[feedback_retail_browser_supabase_direct]]
 import { supabase } from "@/lib/supabase";
 import { shortSlotLabel } from "@/lib/retailSuppliers";
+import { fetchAllRows } from "@/lib/fetchAll";
 
 // 진단용 — 회계 테이블이 실제로 존재/접근 가능한지 가벼운 프로브. 마이그 225 적용 여부 확인용.
 export async function checkAccountingReady(): Promise<string | null> {
@@ -25,6 +26,7 @@ export interface Account {
   name: string;
   gubun: Gubun;
   is_system: boolean;
+  system_key?: "cash" | "vat_input" | "vat_output" | "inventory" | null;   // 코드가 찾는 계정 (재고자산 = inventory, 마이그 256)
 }
 
 export interface Counterparty {
@@ -56,6 +58,7 @@ export interface CashLineItem {
   kind?: "purchase" | null;   // purchase = 입고로 자동 기입되는 상품매입 줄 (마이그 251)
   bank_account_id?: string | null;  // 통장 (마이그 253)
   group_id?: string | null;         // 묶음 (마이그 255)
+  is_active?: boolean;              // false = 지운 줄인데 이 달에 숫자가 있어 보이는 줄
   account?: Pick<Account, "code" | "name" | "gubun"> | null;
   counterparty?: Counterparty | null;
 }
@@ -70,7 +73,7 @@ export function monthRange(anchor: Date): { fromIso: string; toIso: string; labe
 
 // ── 계정과목 ──────────────────────────────
 export async function loadAccounts(tenantId: string, opts?: { includeSystem?: boolean }): Promise<Account[]> {
-  let q = supabase.from("accounts").select("id, code, name, gubun, is_system")
+  let q = supabase.from("accounts").select("id, code, name, gubun, is_system, system_key")
     .eq("tenant_id", tenantId).eq("is_active", true);
   if (!opts?.includeSystem) q = q.eq("is_system", false);
   const { data, error } = await q.order("code");
@@ -107,11 +110,11 @@ export async function seedStandardAccounts(tenantId: string): Promise<{ added: n
 
 // ── 거래처 ──────────────────────────────
 export async function loadCounterparties(tenantId: string): Promise<Counterparty[]> {
-  const { data, error } = await supabase.from("counterparties")
+  const { rows, error } = await fetchAllRows<Counterparty>(() => supabase.from("counterparties")
     .select(CP_COLS)
-    .eq("tenant_id", tenantId).eq("is_active", true).order("name");
+    .eq("tenant_id", tenantId).eq("is_active", true).order("name").order("id"));
   if (error) { console.error("loadCounterparties:", error); return []; }
-  return (data ?? []) as Counterparty[];
+  return rows;
 }
 
 export async function addCounterparty(tenantId: string, name: string): Promise<Counterparty | null> {
@@ -164,7 +167,7 @@ export async function loadForecastLines(tenantId: string): Promise<{ lines: Fore
 }
 export async function addForecastLine(tenantId: string, title: string): Promise<{ line: ForecastLine | null; error: string | null }> {
   const { data, error } = await supabase.from("cash_forecast_lines")
-    .insert({ tenant_id: tenantId, title, sort_order: Date.now() % 1000000000 }).select("id, title").single();
+    .insert({ tenant_id: tenantId, title }).select("id, title").single();   // 순서는 DB 가 (마이그 256)
   return { line: (data ?? null) as ForecastLine | null, error: error?.message ?? null };
 }
 export async function updateForecastLine(id: string, patch: { title?: string; is_active?: boolean }): Promise<string | null> {
@@ -173,11 +176,12 @@ export async function updateForecastLine(id: string, patch: { title?: string; is
 }
 // 키 = "줄id:일"
 export async function loadCashForecasts(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<string, number>; error: string | null }> {
-  const { data, error } = await supabase.from("cash_forecasts")
-    .select("line_id, txn_date, amount").eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
+  const { rows, error } = await fetchAllRows<{ line_id: string; txn_date: string; amount: number }>(() => supabase.from("cash_forecasts")
+    .select("line_id, txn_date, amount").eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso)
+    .order("line_id").order("txn_date"));
   const map = new Map<string, number>();
-  for (const r of data ?? []) map.set(`${r.line_id}:${Number(r.txn_date.slice(-2))}`, Number(r.amount));
-  return { map, error: error?.message ?? null };
+  for (const r of rows) map.set(`${r.line_id}:${Number(r.txn_date.slice(-2))}`, Number(r.amount));
+  return { map, error };
 }
 
 export async function setCashForecast(tenantId: string, lineId: string, txnDate: string, amount: number): Promise<string | null> {
@@ -190,19 +194,53 @@ export async function setCashForecast(tenantId: string, lineId: string, txnDate:
 }
 
 // 상품매입 칸의 "입고로 계산된 금액" (마이그 251 purchase_cash_calc) — 키는 칸과 같은 "줄id:일"
-export async function loadPurchaseCalc(tenantId: string, fromIso: string, toIso: string): Promise<Map<string, number>> {
-  const { data, error } = await supabase.from("purchase_cash_calc")
+export async function loadPurchaseCalc(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<string, number>; error: string | null }> {
+  const { rows, error } = await fetchAllRows<{ line_item_id: string; txn_date: string; computed_amount: number }>(() => supabase.from("purchase_cash_calc")
     .select("line_item_id, txn_date, computed_amount")
-    .eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
-  if (error) { console.error("loadPurchaseCalc:", error); return new Map(); }
+    .eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso)
+    .order("line_item_id").order("txn_date"));
   const map = new Map<string, number>();
-  for (const r of data ?? []) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, Number(r.computed_amount));
-  return map;
+  for (const r of rows) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, Number(r.computed_amount));
+  return { map, error };
 }
 
 // 소프트 삭제 — 목록/자동완성에서만 빠짐. 이미 연결된 행의 숫자는 그대로 남음(통장 대조로 나중에 다시 맞춤).
-export async function deactivateCounterparty(id: string): Promise<void> {
-  await supabase.from("counterparties").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+export async function deactivateCounterparty(id: string): Promise<string | null> {
+  const { error } = await supabase.from("counterparties").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
+}
+
+// ── 회계 설정 (마이그 256) — 입고 자동 기입 시작일 (1/1 베타 종료 때 바꿈) ──
+export async function loadPurchaseSyncFrom(tenantId: string): Promise<{ date: string; error: string | null }> {
+  const { data, error } = await supabase.from("accounting_settings").select("purchase_sync_from").eq("tenant_id", tenantId).maybeSingle();
+  return { date: data?.purchase_sync_from ?? "2027-01-01", error: error?.message ?? null };
+}
+export async function setPurchaseSyncFrom(tenantId: string, date: string): Promise<string | null> {
+  const { error } = await supabase.from("accounting_settings")
+    .upsert({ tenant_id: tenantId, purchase_sync_from: date, updated_at: new Date().toISOString() }, { onConflict: "tenant_id" });
+  return error?.message ?? null;
+}
+
+// ── 잔액·일별 합계 = DB 계산 (마이그 256, 행 수 한도와 무관) ──
+export interface DaySum { in: number; out: number }
+export async function loadCashSummary(bankId: string, fromIso: string, toIso: string): Promise<{ byDay: Map<number, DaySum>; opening: number | null; error: string | null }> {
+  const [sum, open] = await Promise.all([
+    supabase.rpc("cash_month_summary", { p_bank: bankId, p_from: fromIso, p_to: toIso }),
+    supabase.rpc("cash_opening_balance", { p_bank: bankId, p_from: fromIso }),
+  ]);
+  const byDay = new Map<number, DaySum>();
+  for (const r of (sum.data ?? []) as { txn_date: string; in_amount: number; out_amount: number }[]) {
+    byDay.set(Number(r.txn_date.slice(-2)), { in: Number(r.in_amount), out: Number(r.out_amount) });
+  }
+  const error = sum.error?.message ?? open.error?.message ?? null;
+  return { byDay, opening: open.data == null ? null : Number(open.data), error };
+}
+
+// 대량이체 엑셀 줄 = DB 에 저장된 그날 상품매입 칸 (화면 값 아님)
+export interface TransferSourceRow { counterparty: string | null; bank_name: string | null; account_number: string | null; account_holder: string | null; amount: number }
+export async function loadTransferRows(bankId: string, date: string): Promise<{ rows: TransferSourceRow[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("purchase_transfer_rows", { p_bank: bankId, p_date: date });
+  return { rows: ((data ?? []) as TransferSourceRow[]).map(r => ({ ...r, amount: Number(r.amount) })), error: error?.message ?? null };
 }
 
 // ── 매트릭스 행 (cash_line_items) ──────────────────────────────
@@ -233,10 +271,10 @@ export async function updateBankAccount(id: string, patch: Partial<Pick<BankAcco
 }
 
 // 날짜 [확정] — 확정한 날은 그 통장 칸 전부 잠김 (DB 트리거가 막음). 키 = 일(1~31)
-export async function loadDayCloses(bankId: string, fromIso: string, toIso: string): Promise<Set<number>> {
-  const { data } = await supabase.from("cash_day_closes")
+export async function loadDayCloses(bankId: string, fromIso: string, toIso: string): Promise<{ days: Set<number>; error: string | null }> {
+  const { data, error } = await supabase.from("cash_day_closes")
     .select("txn_date").eq("bank_account_id", bankId).gte("txn_date", fromIso).lte("txn_date", toIso);
-  return new Set((data ?? []).map(r => Number(String(r.txn_date).slice(-2))));
+  return { days: new Set((data ?? []).map(r => Number(String(r.txn_date).slice(-2)))), error: error?.message ?? null };
 }
 export async function setDayClosed(tenantId: string, bankId: string, txnDate: string, closed: boolean): Promise<string | null> {
   const { error } = closed
@@ -256,17 +294,30 @@ export async function loadCashGroups(tenantId: string): Promise<{ groups: CashGr
   return { groups: (data ?? []) as CashGroup[], error: error?.message ?? null };
 }
 
-export async function loadCashLineItems(tenantId: string, bankId: string): Promise<CashLineItem[]> {
-  const { data, error } = await supabase.from("cash_line_items")
-    .select(`${LINE_ITEM_COLS}, account:accounts(code, name, gubun), counterparty:counterparties(${CP_COLS})`)
+// 그 통장의 줄 — 쓰는 줄 전부 + 지운 줄 중 이 달에 숫자가 있는 줄(extraIds, is_active=false 로 표시).
+// 지운 줄 숫자도 통장에서 실제로 움직인 돈이라 잔액(DB 계산)에 들어가므로, 화면에서도 보여서 합계가 맞게.
+export async function loadCashLineItems(tenantId: string, bankId: string, extraIds: string[] = []): Promise<{ items: CashLineItem[]; error: string | null }> {
+  const select = `${LINE_ITEM_COLS}, is_active, account:accounts(code, name, gubun), counterparty:counterparties(${CP_COLS})`;
+  const active = await fetchAllRows<Record<string, unknown>>(() => supabase.from("cash_line_items")
+    .select(select)
     .eq("tenant_id", tenantId).eq("bank_account_id", bankId).eq("is_active", true)
-    .order("sort_order").order("created_at");
-  if (error) { console.error("loadCashLineItems:", error); return []; }
-  return (data ?? []).map(r => ({
+    .order("sort_order").order("created_at").order("id"));
+  let rows = active.rows;
+  let error = active.error;
+  const have = new Set(rows.map(r => r.id as string));
+  const missing = Array.from(new Set(extraIds)).filter(id => !have.has(id));
+  if (missing.length > 0) {
+    const res = await supabase.from("cash_line_items").select(select).in("id", missing);
+    if (res.error) error = error ?? res.error.message;
+    rows = [...rows, ...((res.data ?? []) as Record<string, unknown>[])];
+  }
+  const items = rows.map(r => ({
     ...r,
     account: Array.isArray(r.account) ? r.account[0] ?? null : r.account,
     counterparty: Array.isArray(r.counterparty) ? r.counterparty[0] ?? null : r.counterparty,
-  })) as CashLineItem[];
+  })) as unknown as CashLineItem[];
+  if (error) console.error("loadCashLineItems:", error);
+  return { items, error };
 }
 
 export interface AddLineItemInput {
@@ -278,12 +329,10 @@ export interface AddLineItemInput {
   vat_type: VatType | null;
 }
 
+// 순서(sort_order)는 DB 가 매김 (마이그 256)
 export async function addCashLineItem(tenantId: string, input: AddLineItemInput): Promise<CashLineItem | null> {
-  const { data: maxRow } = await supabase.from("cash_line_items").select("sort_order")
-    .eq("tenant_id", tenantId).order("sort_order", { ascending: false }).limit(1).maybeSingle();
-  const sort_order = (maxRow?.sort_order ?? 0) + 1;
   const { data, error } = await supabase.from("cash_line_items")
-    .insert({ tenant_id: tenantId, ...input, sort_order })
+    .insert({ tenant_id: tenantId, ...input })
     .select(LINE_ITEM_COLS)
     .single();
   if (error) { console.error("addCashLineItem:", error); return null; }
@@ -297,60 +346,60 @@ export async function addBlankLineItems(
   tenantId: string, direction: "in" | "out", count: number,
   extra?: { kind?: "purchase"; account_id?: string | null; vat_type?: VatType | null; memo?: string | null; bank_account_id?: string; group_id?: string },
 ): Promise<{ items: CashLineItem[]; error: string | null }> {
-  const { data: maxRow, error: maxErr } = await supabase.from("cash_line_items").select("sort_order")
-    .eq("tenant_id", tenantId).order("sort_order", { ascending: false }).limit(1).maybeSingle();
-  if (maxErr) { console.error("addBlankLineItems (sort_order lookup):", maxErr); return { items: [], error: maxErr.message }; }
-  let sort_order = maxRow?.sort_order ?? 0;
-  const rows = Array.from({ length: count }, () => ({ tenant_id: tenantId, direction, sort_order: ++sort_order, ...(extra ?? {}) }));
+  // 순서(sort_order)는 DB 가 매김 (마이그 256) — 브라우저가 max+1 을 계산하면 동시에 누를 때 겹침
+  const rows = Array.from({ length: count }, () => ({ tenant_id: tenantId, direction, ...(extra ?? {}) }));
   const { data, error } = await supabase.from("cash_line_items").insert(rows).select(LINE_ITEM_COLS);
   if (error) { console.error("addBlankLineItems:", error); return { items: [], error: error.message }; }
   return { items: (data ?? []) as CashLineItem[], error: null };
 }
 
-export async function updateCashLineItem(id: string, patch: Partial<AddLineItemInput>): Promise<void> {
-  await supabase.from("cash_line_items").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+// 줄 수정 — 실패하면 오류 문구를 돌려줌 (화면이 되돌리고 알려야 함)
+export async function updateCashLineItem(id: string, patch: Partial<AddLineItemInput>): Promise<string | null> {
+  const { error } = await supabase.from("cash_line_items").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) console.error("updateCashLineItem:", error);
+  return error?.message ?? null;
 }
 
 // 소프트 삭제 — 목록에서만 빠짐. 행은 월과 무관하게 영속(이월)이라 완전 삭제하면
 // 이 항목에 걸린 과거 달 cash_entries/전표까지 FK CASCADE 로 같이 사라짐.
-export async function deactivateCashLineItem(id: string): Promise<void> {
-  await supabase.from("cash_line_items").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+export async function deactivateCashLineItem(id: string): Promise<string | null> {
+  const { error } = await supabase.from("cash_line_items").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
 }
 
 // ── 매트릭스 셀 (cash_entries, 통장 숫자 그대로) ──────────────────────
-export async function loadCashEntries(tenantId: string, fromIso: string, toIso: string): Promise<Map<string, number>> {
-  const { data, error } = await supabase.from("cash_entries")
-    .select("line_item_id, txn_date, amount")
-    .eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso);
-  if (error) { console.error("loadCashEntries:", error); return new Map(); }
+// 그 통장·그 달 칸 전부 (1000개 넘어도 끝까지). 키 = "줄id:일"
+export async function loadCashEntries(bankId: string, fromIso: string, toIso: string): Promise<{ map: Map<string, number>; error: string | null }> {
+  const { rows, error } = await fetchAllRows<{ line_item_id: string; txn_date: string; amount: number }>(() => supabase.from("cash_entries")
+    .select("line_item_id, txn_date, amount, line_item:cash_line_items!inner(bank_account_id)")
+    .eq("line_item.bank_account_id", bankId).gte("txn_date", fromIso).lte("txn_date", toIso)
+    .order("txn_date").order("id"));
+  if (error) console.error("loadCashEntries:", error);
   const map = new Map<string, number>();
-  // 화면 셀 키는 "id:일자숫자"(예: "abc:1") 인데 txn_date 는 전체 날짜 문자열("2026-08-01")
-  // 이라 그대로 쓰면 절대 안 맞음 — 그래서 DB엔 저장됐는데 새로고침하면 화면에 안 보이던 버그.
-  for (const r of data ?? []) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, r.amount);
-  return map;
+  for (const r of rows) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, Number(r.amount));
+  return { map, error };
 }
 
 // 있으면 갱신, 없으면 생성, 0이면 삭제. 음수는 허용(반제/환입 전표 — DB 트리거가 방향을 뒤집어 처리).
-export async function setCashEntry(tenantId: string, lineItemId: string, txnDate: string, amount: number): Promise<boolean> {
-  const { data: existing } = await supabase.from("cash_entries").select("id")
+// 실패하면 오류 문구(확정된 날 등)를 돌려줌, 성공이면 null.
+export async function setCashEntry(tenantId: string, lineItemId: string, txnDate: string, amount: number): Promise<string | null> {
+  const { data: existing, error: findErr } = await supabase.from("cash_entries").select("id")
     .eq("line_item_id", lineItemId).eq("txn_date", txnDate).maybeSingle();
+  if (findErr) return findErr.message;
 
   if (amount === 0) {
-    if (!existing) return true;
+    if (!existing) return null;
     const { error } = await supabase.from("cash_entries").delete().eq("id", existing.id);
-    if (error) console.error("setCashEntry delete:", error);   // 확정된 날이면 DB 가 막음
-    return !error;
+    return error?.message ?? null;
   }
   if (existing) {
     const { error } = await supabase.from("cash_entries")
       .update({ amount, updated_at: new Date().toISOString() }).eq("id", existing.id);
-    if (error) console.error("setCashEntry update:", error);
-    return !error;
+    return error?.message ?? null;
   }
   const { error } = await supabase.from("cash_entries")
     .insert({ tenant_id: tenantId, line_item_id: lineItemId, txn_date: txnDate, amount });
-  if (error) console.error("setCashEntry insert:", error);
-  return !error;
+  return error?.message ?? null;
 }
 
 // ── 통장 기준잔액 (cash_balance_anchors, 마이그 226) ──────────────────
@@ -358,7 +407,7 @@ export async function setCashEntry(tenantId: string, lineItemId: string, txnDate
 // 이 기준점 + cash_entries 순증감 누적으로 매번 다시 계산(고정 저장 X).
 export interface CashBalanceAnchor { as_of_date: string; amount: number }
 
-// 기준잔액은 통장마다 하나 (마이그 253)
+// 기준잔액은 통장마다 하나 (마이그 253). 기초잔액 계산은 DB 함수 cash_opening_balance (마이그 256)
 export async function loadCashBalanceAnchor(bankId: string): Promise<CashBalanceAnchor | null> {
   const { data } = await supabase.from("cash_balance_anchors")
     .select("as_of_date, amount").eq("bank_account_id", bankId).maybeSingle();
@@ -371,19 +420,7 @@ export async function setCashBalanceAnchor(tenantId: string, bankId: string, asO
   return error?.message ?? null;
 }
 
-// 기준일(제외) 초과 ~ toIso(포함) 사이 그 통장의 순증감(입금-출금) 합계. direction·통장은 line_item 을 통해 조인.
-export async function loadNetCashDelta(tenantId: string, bankId: string, fromIsoExclusive: string, toIsoInclusive: string): Promise<number> {
-  if (fromIsoExclusive >= toIsoInclusive) return 0;
-  const { data, error } = await supabase.from("cash_entries")
-    .select("amount, line_item:cash_line_items!inner(direction, bank_account_id)")
-    .eq("tenant_id", tenantId).eq("line_item.bank_account_id", bankId)
-    .gt("txn_date", fromIsoExclusive).lte("txn_date", toIsoInclusive);
-  if (error) { console.error("loadNetCashDelta:", error); return 0; }
-  return (data ?? []).reduce((s, r) => {
-    const li = Array.isArray(r.line_item) ? r.line_item[0] : r.line_item;
-    return s + (li?.direction === "in" ? r.amount : -r.amount);
-  }, 0);
-}
+// (옛 loadNetCashDelta — 브라우저에서 행을 받아 더하던 방식, 1000행 한도로 잘림 → DB 함수 cash_net/cash_opening_balance 로 대체, 256)
 
 // ── 전표 (journal_entries/lines, 마이그 225/229) ──────────────────────
 // 입출금 매트릭스에서 자동생성된 것(source_cash_entry_id 있음, 읽기 위주) +
