@@ -278,11 +278,8 @@ export default function ProductStatusPage() {
                     {salesReady && (() => {
                       const sl = supplierSales[s.id];
                       return (
-                        <span className="grid grid-cols-[4.5rem_5rem_4.5rem_6rem] text-[11px] text-gray-500 tabular-nums text-right">
-                          <span>7일 <b className="text-black">{sl?.sold_7d ?? 0}</b></span>
-                          <span>30일 <b className="text-black">{sl?.sold_30d ?? 0}</b></span>
-                          <span>누적 <b className="text-black">{sl?.sold_total ?? 0}</b></span>
-                          <span>{sl?.last_sold_at ? `최근 ${sl.last_sold_at.slice(5, 10).replace("-", "/")}` : "판매 없음"}</span>
+                        <span className="w-20 text-right text-[11px] text-gray-500 tabular-nums">
+                          판매 <b className="text-black">{sl?.sold_total ?? 0}</b>장
                         </span>
                       );
                     })()}
@@ -298,7 +295,7 @@ export default function ProductStatusPage() {
                         <th className={styles.thLeft}>상품명</th>
                         <th className={styles.thLeft}>도매상품명</th>
                         <th className={styles.th}>등록일</th>
-                        {salesReady && <th className={styles.th}>판매 30일/누적</th>}
+                        {salesReady && <th className={styles.th}>판매</th>}
                         <th className={styles.th}>품절</th>
                         <th className={styles.th}>진열</th>
                         <th className={styles.th}>시즌</th>
@@ -321,7 +318,7 @@ export default function ProductStatusPage() {
                             <td className={styles.tdCenter}>{fmtDate(row.registered_at || row.launch_date)}</td>
                             {salesReady && (
                               <td className={styles.tdCenter + " tabular-nums"}>
-                                {productSales[row.id] ? `${productSales[row.id].sold_30d} / ${productSales[row.id].sold_total}` : "—"}
+                                {productSales[row.id]?.sold_total ?? "—"}
                               </td>
                             )}
                             <td className={styles.tdCenter}>
