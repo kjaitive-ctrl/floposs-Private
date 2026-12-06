@@ -35,7 +35,7 @@ export default function CurationPage() {
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const [onlyDisplayed, setOnlyDisplayed] = useState(true);
+  const [onlySelling, setOnlySelling] = useState(true);
   const [busy, setBusy] = useState<number | null>(null);
   const [linkFor, setLinkFor] = useState<Row | null>(null);
 
@@ -59,15 +59,19 @@ export default function CurationPage() {
     if (!data) return [];
     const k = q.trim().toLowerCase();
     return data.products
-      .filter(r => !onlyDisplayed || r.display)
+      .filter(r => !onlySelling || r.selling)
       .filter(r => filter === "all" || (filter === "basic" ? r.inCategory : !r.linked))
       .filter(r => !k || r.name.toLowerCase().includes(k) || String(r.productNo) === k || (r.linked?.name ?? "").toLowerCase().includes(k))
       .sort((a, b) => b.productNo - a.productNo);
-  }, [data, q, filter, onlyDisplayed]);
+  }, [data, q, filter, onlySelling]);
 
   const counts = useMemo(() => {
-    const p = data?.products ?? [];
-    return { total: p.length, basic: p.filter(r => r.inCategory).length, linked: p.filter(r => r.linked).length };
+    const all = data?.products ?? [];
+    const p = all.filter(r => r.selling); // 개수는 판매중 기준 (판매중지 = 시즌종료 등)
+    return {
+      total: p.length, basic: p.filter(r => r.inCategory).length, linked: p.filter(r => r.linked).length,
+      basicStopped: all.filter(r => r.inCategory && !r.selling).length, // BASIC에 남아 있는 판매중지 상품
+    };
   }, [data]);
 
   function patch(productNo: number, change: Partial<Row>) {
@@ -109,7 +113,8 @@ export default function CurationPage() {
       <div className="flex items-center justify-between mb-4">
         <h1 className={styles.headerTitle}>쇼핑몰 큐레이션</h1>
         <span className="text-xs text-gray-500">
-          {data ? <>카페24 상품 {counts.total}개 · {data.category.name} {counts.basic}개 · 우리 상품 연결 {counts.linked}/{counts.total}</> : null}
+          {data ? <>판매중 {counts.total}개 · {data.category.name} {counts.basic}개 · 우리 상품 연결 {counts.linked}/{counts.total}
+            {counts.basicStopped > 0 && <span className="text-amber-700"> · {data.category.name}에 판매중지 {counts.basicStopped}개 남음</span>}</> : null}
         </span>
       </div>
 
@@ -120,7 +125,7 @@ export default function CurationPage() {
             className={filter === k ? styles.btnSmall + " bg-black text-white hover:bg-black" : styles.btnSmallGhost}>{label}</button>
         ))}
         <label className="flex items-center gap-1 text-xs text-black">
-          <input type="checkbox" checked={onlyDisplayed} onChange={e => setOnlyDisplayed(e.target.checked)} /> 진열중만
+          <input type="checkbox" checked={onlySelling} onChange={e => setOnlySelling(e.target.checked)} /> 판매중만
         </label>
         <button type="button" className={styles.btnSmallGhost} onClick={load} disabled={loading}>{loading ? "불러오는 중…" : "새로고침"}</button>
         <span className={styles.filterCount}>{rows.length}개 표시</span>
