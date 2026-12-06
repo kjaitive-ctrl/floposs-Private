@@ -15,7 +15,8 @@ const CLIENT_ID = process.env.CAFE24_CLIENT_ID ?? "";
 const CLIENT_SECRET = process.env.CAFE24_CLIENT_SECRET ?? "";
 const REDIRECT_URI = process.env.CAFE24_REDIRECT_URI ?? "";
 // 필요한 최소 권한 (상품 + 상품분류 읽기/쓰기)
-const SCOPES = "mall.read_product,mall.write_product,mall.read_category,mall.write_category";
+// 게시판(community) = 상품 Q&A·1:1 문의 처리용 (2026-12-07 추가, 추가 후 설정에서 카페24 재연동 필요)
+const SCOPES = "mall.read_product,mall.write_product,mall.read_category,mall.write_category,mall.read_community,mall.write_community";
 // X-Cafe24-Api-Version (YYYY-MM-DD). 테스트 시 개발자센터 최신 버전으로 확정.
 const API_VERSION = process.env.CAFE24_API_VERSION || "2026-03-01";
 
