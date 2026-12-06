@@ -1,5 +1,5 @@
 {
   "crons": [
-    { "path": "/api/cafe24/keepalive", "schedule": "0 18 * * *" }
+    { "path": "/api/cafe24/keepalive", "schedule": "0 0 * * *" }
   ]
 }

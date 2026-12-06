@@ -1,15 +1,11 @@
 "use client";
 
 // 쇼핑몰 Q&A (2026-12-07) — 카페24 문의 게시판(6 문의하기, 9 1:1 상담)을 보고 답변.
-// 데이터는 카페24에서 바로 읽고 씀 (우리 DB 저장 X). /api/cafe24/qna
+// 데이터는 카페24에서 바로 읽고 씀. /api/cafe24/qna — 새 문의 알림(안 열어본 것)만 DB cafe24_qna_inbox (마이그269)
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { styles } from "@/common/styles";
-import { markRead, readSet } from "@/lib/qnaRead";
-
-// 메뉴 빨간 숫자와 같은 기준: 최근 7일 문의 (시간대 없으면 한국시간)
-const isRecent = (s: string) =>
-  Date.parse(/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) ? s : s + "+09:00") >= Date.now() - 7 * 24 * 60 * 60_000;
+import { markRead, QNA_EVENT } from "@/lib/qnaRead";
 
 interface Reply { articleNo: number; createdAt: string; writer: string | null; content: string }
 interface Item {
@@ -17,7 +13,7 @@ interface Item {
   writer: string; memberId: string | null; title: string; content: string; secret: boolean;
   orderId: string | null; files: { name: string; url: string }[];
   productNo: number | null; product: { name: string; image: string | null } | null; ourProduct: string | null;
-  answered: boolean; replies: Reply[];
+  answered: boolean; unread: boolean; replies: Reply[];
 }
 type Filter = "open" | "all";
 
@@ -37,8 +33,6 @@ export default function QnaPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<Item | null>(null);
-  const [read, setRead] = useState<Set<string>>(new Set());
-  useEffect(() => { setRead(readSet()); }, []);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -47,6 +41,7 @@ export default function QnaPage() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "불러오기 실패");
       setItems(json.items as Item[]);
+      window.dispatchEvent(new Event(QNA_EVENT)); // 알림함이 방금 갱신됨 → 메뉴 숫자 다시 셈
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally { setLoading(false); }
@@ -103,9 +98,12 @@ export default function QnaPage() {
             <tbody>
               {rows.map(i => (
                 <tr key={`${i.boardNo}:${i.articleNo}`} className={styles.tr + " cursor-pointer"}
-                  onClick={() => { const k = `${i.boardNo}:${i.articleNo}`; markRead(k); setRead(s => new Set(s).add(k)); setOpen(i); }}>
+                  onClick={() => {
+                    if (i.unread) { markRead(i.boardNo, i.articleNo).catch(() => {}); setItems(xs => xs?.map(x => x === i ? { ...x, unread: false } : x) ?? null); }
+                    setOpen(i);
+                  }}>
                   <td className={styles.tdCenter + " relative"}>
-                    {!read.has(`${i.boardNo}:${i.articleNo}`) && isRecent(i.createdAt) && (
+                    {i.unread && (
                       <span className="absolute left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-red-600" title="아직 안 열어본 새 문의" />
                     )}
                     {i.answered

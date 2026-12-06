@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { styles } from "@/common/styles";
 import { useTenant } from "@/lib/TenantContext";
-import { readSet, QNA_EVENT } from "@/lib/qnaRead";
+import { unreadCount, QNA_EVENT } from "@/lib/qnaRead";
 
 const LINKS: { href: string; label: string }[] = [
   { href: "/styling", label: "스타일링" },
@@ -81,35 +81,17 @@ export default function NavBar() {
   );
 }
 
-// Q&A 빨간 숫자 = 최근 7일 문의 중 내가 아직 안 열어본 것 (열어본 기록 = lib/qnaRead, 이 브라우저 기준)
-// 카페24 조회는 5분에 한 번만 (화면 이동마다 부르지 않게 sessionStorage 캐시). 문의를 열면 이벤트로 즉시 다시 셈
-const QNA_KEY = "qna-keys-v1";
-const QNA_TTL = 5 * 60_000;
+// Q&A 빨간 숫자 = 최근 7일 문의 중 안 열어본 것 — DB 알림함(cafe24_qna_inbox)만 셈, 카페24 호출 X.
+// 알림함은 서버가 하루 1번(예약작업) + Q&A 탭 열 때 채움. 반복 조회 없음: 화면 처음 뜰 때 + 문의를 열었을 때만 다시 셈
 function useQnaCount(enabled: boolean): number {
-  const [keys, setKeys] = useState<string[]>([]);
-  const [tick, setTick] = useState(0);
+  const [count, setCount] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const load = async () => {
-      try {
-        const c = JSON.parse(sessionStorage.getItem(QNA_KEY) ?? "null") as { keys: string[]; at: number } | null;
-        if (c && Date.now() - c.at < QNA_TTL) { setKeys(c.keys); return; }
-        const res = await fetch("/api/cafe24/qna/count");
-        const j = await res.json() as { keys?: string[] };
-        const k = j.keys ?? [];
-        sessionStorage.setItem(QNA_KEY, JSON.stringify({ keys: k, at: Date.now() }));
-        if (alive) setKeys(k);
-      } catch { /* 숫자 없이 둠 */ }
-    };
+    const load = () => { unreadCount().then(n => { if (alive) setCount(n); }).catch(() => {}); };
     load();
-    const t = setInterval(load, QNA_TTL);
-    const onChange = () => setTick(x => x + 1);
-    window.addEventListener(QNA_EVENT, onChange);
-    return () => { alive = false; clearInterval(t); window.removeEventListener(QNA_EVENT, onChange); };
+    window.addEventListener(QNA_EVENT, load);
+    return () => { alive = false; window.removeEventListener(QNA_EVENT, load); };
   }, [enabled]);
-  // tick: 문의를 열 때마다 다시 계산
-  void tick;
-  const read = typeof window === "undefined" ? new Set<string>() : readSet();
-  return keys.filter(k => !read.has(k)).length;
+  return count;
 }

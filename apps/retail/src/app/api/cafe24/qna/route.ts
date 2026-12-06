@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase-server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getValidTokenForTenant, cafe24Api, type ValidToken } from "@/lib/cafe24";
+import { saveQnaInbox, QNA_DAYS } from "@/lib/cafe24Qna";
 
 // 카페24 Q&A (2026-12-07) — 쇼핑몰 문의 게시판을 플로포스에서 보고 답변.
 // 게시판: 6 문의하기(상품 Q&A·배송문의 등), 9 1:1 맞춤상담. 쇼핑몰 1번 (12-07 조회로 확인)
@@ -83,6 +84,16 @@ export async function GET() {
     }
     const questions = live.filter(a => a.reply_depth === 0);
 
+    // 새 문의 알림함 갱신 (탭 열 때 = 최신) + 안 열어본 것 표시용 조회. 실패해도 목록은 보여줌
+    const unread = new Set<string>();
+    try {
+      await saveQnaInbox(tenantId, questions);
+      const { data: inbox } = await supabaseAdmin.from("cafe24_qna_inbox")
+        .select("board_no, article_no").eq("tenant_id", tenantId).is("read_at", null)
+        .gte("created_at", new Date(Date.now() - QNA_DAYS * 24 * 60 * 60_000).toISOString());
+      for (const r of inbox ?? []) unread.add(`${r.board_no}:${r.article_no}`);
+    } catch { /* 알림함 문제는 목록에 영향 X */ }
+
     // 상품 정보 (사진·이름) + 우리 상품 연결
     const productNos = [...new Set(questions.map(q => q.product_no).filter((n): n is number => !!n))];
     const products: Record<number, { name: string; image: string | null }> = {};
@@ -116,6 +127,7 @@ export async function GET() {
         product: q.product_no ? products[q.product_no] ?? null : null,
         ourProduct: q.product_no ? links[q.product_no] ?? null : null,
         answered: rs.length > 0 || q.reply_status === "C",
+        unread: unread.has(`${q.board_no}:${q.article_no}`),
         replies: rs.map(r => ({ articleNo: r.article_no, createdAt: r.created_date, writer: r.writer, content: r.content })),
       };
     }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
