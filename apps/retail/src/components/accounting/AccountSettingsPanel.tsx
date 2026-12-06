@@ -17,6 +17,8 @@ const SYSTEM_NOTE: Record<string, string> = {
   vat_input: "과세 출금의 부가세 (자동)",
   vat_output: "과세 입금의 부가세 (자동)",
   inventory: "상품매입 줄의 계정 (자동)",
+  depreciation_expense: "매월 말일 감가상각 전표의 비용 (자동, 감가상각 탭)",
+  accumulated_depreciation: "매월 말일 감가상각 전표의 누계 (자동, 감가상각 탭)",
 };
 
 const GUBUN_ORDER: Gubun[] = ["유동자산", "비유동자산", "유동부채", "비유동부채", "자본", "매출", "매출원가", "판관비", "영업외손익"];
@@ -73,6 +75,13 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
     const { error } = await updateAccount(acc.id, { gubun });
     if (error) { alert(error); return; }
     setAccounts(prev => prev.map(a => a.id === acc.id ? { ...a, gubun } : a));
+  }
+
+  // 감가상각 대상 자산 계정 켜고 끄기 — 감가상각 탭 [전표에서 고르기]·자산 계정 목록이 이 표시를 씀 (마이그 262)
+  async function handleDepreciable(acc: Account, on: boolean) {
+    const { error } = await updateAccount(acc.id, { depreciable: on });
+    if (error) { alert(error); return; }
+    setAccounts(prev => prev.map(a => a.id === acc.id ? { ...a, depreciable: on } : a));
   }
 
   async function handleDeactivate(acc: Account) {
@@ -140,7 +149,15 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
                     <tr key={acc.id} className={styles.tr}>
                       <td className={styles.tdCenter + " text-gray-400"}>{acc.code}</td>
                       <td className={styles.tdText}>
-                        <input defaultValue={acc.name} onBlur={e => handleRename(acc, e.target.value)} className={styles.gridInput} />
+                        <div className="flex items-center gap-2">
+                          <input defaultValue={acc.name} onBlur={e => handleRename(acc, e.target.value)} className={styles.gridInput} />
+                          {acc.gubun === "비유동자산" && (
+                            <label className="flex items-center gap-1 whitespace-nowrap text-[11px] text-gray-600" title="켜면 감가상각 탭에서 이 계정의 자산을 등록할 수 있어요">
+                              <input type="checkbox" checked={!!acc.depreciable} onChange={e => handleDepreciable(acc, e.target.checked)} />
+                              감가상각 대상
+                            </label>
+                          )}
+                        </div>
                       </td>
                       <td className={styles.tdCenter}>
                         <select value={acc.gubun} onChange={e => handleRegubun(acc, e.target.value as Gubun)} className={styles.gridInput}>

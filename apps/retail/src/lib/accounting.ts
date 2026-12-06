@@ -26,7 +26,9 @@ export interface Account {
   name: string;
   gubun: Gubun;
   is_system: boolean;
-  system_key?: "cash" | "vat_input" | "vat_output" | "inventory" | null;   // 코드가 찾는 계정 (재고자산 = inventory, 마이그 256)
+  // 코드가 찾는 계정 — 이름이 아니라 이 키로 엮음 (재고자산 256, 감가상각비·누계액 262)
+  system_key?: "cash" | "vat_input" | "vat_output" | "inventory" | "depreciation_expense" | "accumulated_depreciation" | null;
+  depreciable?: boolean;   // 감가상각 대상 자산 계정 (비품·차량운반구 등, 마이그 262)
 }
 
 export interface Counterparty {
@@ -73,7 +75,7 @@ export function monthRange(anchor: Date): { fromIso: string; toIso: string; labe
 
 // ── 계정과목 ──────────────────────────────
 export async function loadAccounts(tenantId: string, opts?: { includeSystem?: boolean }): Promise<Account[]> {
-  let q = supabase.from("accounts").select("id, code, name, gubun, is_system, system_key")
+  let q = supabase.from("accounts").select("id, code, name, gubun, is_system, system_key, depreciable")
     .eq("tenant_id", tenantId).eq("is_active", true);
   if (!opts?.includeSystem) q = q.eq("is_system", false);
   const { data, error } = await q.order("code");
@@ -94,7 +96,7 @@ export async function deactivateAccount(id: string): Promise<void> {
   await supabase.from("accounts").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
 }
 
-export async function updateAccount(id: string, patch: Partial<{ name: string; gubun: Gubun }>): Promise<{ error: string | null }> {
+export async function updateAccount(id: string, patch: Partial<{ name: string; gubun: Gubun; depreciable: boolean }>): Promise<{ error: string | null }> {
   const { error } = await supabase.from("accounts").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) { console.error("updateAccount:", error); return { error: error.message }; }
   return { error: null };
@@ -547,6 +549,7 @@ export interface FixedAsset {
   opening_accumulated: number; opening_through: string | null; source_journal_line_id: string | null; memo: string | null;
   end_month: string | null; accumulated: number; book_value: number; year_amount: number; last_amount: number;
   start_month: string | null; model_number: string | null; serial_number: string | null;
+  account_id: string | null;   // 마이그 262
 }
 export interface AssetCandidate {
   journal_line_id: string; entry_no: number; entry_date: string; account_id: string; account_name: string;
