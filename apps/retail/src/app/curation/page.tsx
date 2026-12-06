@@ -99,6 +99,28 @@ export default function CurationPage() {
     }
   }
 
+  async function toggleDisplay(r: Row) {
+    if (!data) return;
+    const on = !r.display;
+    if (!on && !confirm(`"${r.name}"\n쇼핑몰에서 숨길까요?`)) return;
+    setBusy(r.productNo);
+    patch(r.productNo, { display: on });
+    try {
+      const res = await fetch("/api/cafe24/curation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "display", productNo: r.productNo, on, shopNo: data.shopNo }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error ?? "반영 실패");
+    } catch (e) {
+      patch(r.productNo, { display: !on });
+      alert(`카페24 진열 반영 실패: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function unlink(r: Row) {
     if (!tenant?.id || !r.linked) return;
     if (!confirm(`"${r.linked.name}" 연결을 해제할까요?`)) return;
@@ -139,7 +161,7 @@ export default function CurationPage() {
         <div className="border border-gray-200 rounded-lg overflow-x-auto">
           <table className="w-full text-sm table-fixed">
             <colgroup>
-              <col className="w-14" /><col className="w-20" /><col /><col className="w-24" /><col className="w-24" />
+              <col className="w-14" /><col className="w-20" /><col /><col className="w-24" /><col className="w-20" /><col className="w-16" />
               <col className="w-24" /><col className="w-20" /><col className="w-72" />
             </colgroup>
             <thead>
@@ -148,7 +170,8 @@ export default function CurationPage() {
                 <th className={styles.th}>카페24번호</th>
                 <th className={styles.thLeft}>상품명</th>
                 <th className={styles.th}>판매가</th>
-                <th className={styles.th}>진열/판매</th>
+                <th className={styles.th}>진열</th>
+                <th className={styles.th}>판매</th>
                 <th className={styles.th}>등록일</th>
                 <th className={styles.th}>{data.category.name}</th>
                 <th className={styles.thLeft}>우리 상품 연결</th>
@@ -164,9 +187,14 @@ export default function CurationPage() {
                   <td className={styles.tdText + " truncate"} title={r.name}>{r.name}</td>
                   <td className={styles.tdRight + " tabular-nums"}>{r.price.toLocaleString("ko-KR")}</td>
                   <td className={styles.tdCenter}>
-                    <span className={r.display ? "text-black" : "text-gray-400"}>{r.display ? "진열" : "숨김"}</span>
-                    <span className="text-gray-300"> · </span>
-                    <span className={r.selling ? "text-black" : "text-gray-400"}>{r.selling ? "판매" : "중지"}</span>
+                    <button type="button" disabled={busy === r.productNo} onClick={() => toggleDisplay(r)}
+                      title={r.display ? "누르면 쇼핑몰에서 숨김" : "누르면 쇼핑몰에 진열"}
+                      className={(r.display ? styles.btnSmall + " bg-black text-white hover:bg-gray-800" : styles.btnSmallGhost) + " w-14"}>
+                      {r.display ? "진열" : "숨김"}
+                    </button>
+                  </td>
+                  <td className={styles.tdCenter}>
+                    <span className={r.selling ? "text-black" : "text-gray-400"}>{r.selling ? "판매중" : "중지"}</span>
                   </td>
                   <td className={styles.tdCenter + " tabular-nums"}>{r.createdAt?.slice(0, 10)}</td>
                   <td className={styles.tdCenter}>
@@ -186,7 +214,7 @@ export default function CurationPage() {
                 </tr>
               ))}
               {rows.length === 0 && (
-                <tr><td colSpan={8} className="py-10 text-center text-xs text-gray-500">조건에 맞는 상품이 없어요</td></tr>
+                <tr><td colSpan={9} className="py-10 text-center text-xs text-gray-500">조건에 맞는 상품이 없어요</td></tr>
               )}
             </tbody>
           </table>

@@ -138,9 +138,27 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const tenantId = await auth();
   if (!tenantId) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
-  let body: { productNo?: number; on?: boolean; shopNo?: number; categoryNo?: number };
+  let body: { action?: "basic" | "display"; productNo?: number; on?: boolean; shopNo?: number; categoryNo?: number };
   try { body = await req.json(); } catch { return NextResponse.json({ error: "잘못된 요청" }, { status: 400 }); }
   const { productNo, on, shopNo, categoryNo } = body;
+
+  // 진열 켜기/끄기 — 카페24 상품의 진열 상태만 바꿈 (상품 다시 보내기 불필요)
+  if (body.action === "display") {
+    if (!Number.isInteger(productNo) || typeof on !== "boolean" || (shopNo !== 1 && shopNo !== 2))
+      return NextResponse.json({ error: "productNo, on, shopNo 필요" }, { status: 400 });
+    const token = await getValidTokenForTenant(tenantId);
+    if (!token) return NextResponse.json({ error: "카페24 미연동 또는 연결 만료" }, { status: 400 });
+    const call = makeCaller(tenantId, token);
+    try {
+      await call("PUT", `products/${productNo}`, { shop_no: shopNo, request: { display: on ? "T" : "F" } });
+    } catch (e) {
+      return NextResponse.json({ error: String(e).slice(0, 500) }, { status: 502 });
+    }
+    // 우리 상품과 연결돼 있으면 상품현황 화면의 진열 표시도 맞춰 둠 (마이그 216 미러)
+    await supabaseAdmin.from("products").update({ cafe24_display: on })
+      .eq("tenant_id", tenantId).eq("cafe24_product_no", productNo);
+    return NextResponse.json({ ok: true });
+  }
   if (!Number.isInteger(productNo) || typeof on !== "boolean" || !Number.isInteger(shopNo) || !Number.isInteger(categoryNo))
     return NextResponse.json({ error: "productNo, on, shopNo, categoryNo 필요" }, { status: 400 });
 
