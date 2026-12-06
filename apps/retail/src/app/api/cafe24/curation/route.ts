@@ -105,12 +105,12 @@ export async function GET() {
     // 우리 상품 연결 (products.cafe24_product_no)
     const { data: linked } = await supabaseAdmin
       .from("products")
-      .select("id, consumer_name, wholesale_name, cafe24_product_no")
+      .select("id, consumer_name, wholesale_name, cafe24_product_no, status")
       .eq("tenant_id", tenantId)
       .not("cafe24_product_no", "is", null);
-    const links: Record<number, { id: string; name: string }> = {};
+    const links: Record<number, { id: string; name: string; status: string | null }> = {};
     for (const p of linked ?? []) {
-      links[p.cafe24_product_no as number] = { id: p.id, name: p.consumer_name || p.wholesale_name || "(이름 없음)" };
+      links[p.cafe24_product_no as number] = { id: p.id, name: p.consumer_name || p.wholesale_name || "(이름 없음)", status: p.status ?? null };
     }
 
     return NextResponse.json({

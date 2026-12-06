@@ -21,10 +21,10 @@ interface Row {
   selling: boolean;
   createdAt: string;
   inCategory: boolean;
-  linked: { id: string; name: string } | null;
+  linked: { id: string; name: string; status: string | null } | null;
 }
 interface Data { shopNo: number; category: { no: number; name: string }; products: Row[] }
-interface OurProduct { id: string; consumer_name: string | null; wholesale_name: string | null; cafe24_product_no: number | null }
+interface OurProduct { id: string; consumer_name: string | null; wholesale_name: string | null; cafe24_product_no: number | null; status: string | null }
 
 type Filter = "all" | "basic" | "unlinked";
 
@@ -204,6 +204,7 @@ export default function CurationPage() {
                   <td className={styles.tdText}>
                     {r.linked ? (
                       <div className="flex items-center gap-2 min-w-0">
+                        {r.linked.status !== "registered" && r.linked.status !== "inactive" && <span className="shrink-0 px-1.5 py-0.5 text-[10px] rounded border border-amber-400 text-amber-700" title="내 상품 목록에는 안 보여요 (샘플 단계)">샘플</span>}
                         <span className="truncate" title={r.linked.name}>{r.linked.name}</span>
                         <button type="button" className={styles.btnSmallGhost + " shrink-0"} onClick={() => unlink(r)}>해제</button>
                       </div>
@@ -236,7 +237,7 @@ export default function CurationPage() {
 // 우리 상품 고르기 — 카페24 상품명으로 먼저 검색해 둠. 이름만 보고 자동 연결하지 않음(사람이 확인)
 function LinkModal({ row, tenantId, onClose, onLinked }: {
   row: Row; tenantId: string; onClose: () => void;
-  onLinked: (p: { id: string; name: string }, movedFrom: number | null) => void;
+  onLinked: (p: { id: string; name: string; status: string | null }, movedFrom: number | null) => void;
 }) {
   const [q, setQ] = useState(row.name.replace(/\[[^\]]*\]|\([^)]*\)/g, " ").trim().split(/\s+/).slice(0, 2).join(" "));
   const [list, setList] = useState<OurProduct[]>([]);
@@ -250,12 +251,14 @@ function LinkModal({ row, tenantId, onClose, onLinked }: {
     setSearching(true);
     const t = setTimeout(async () => {
       const { data } = await supabase.from("products")
-        .select("id, consumer_name, wholesale_name, cafe24_product_no")
+        .select("id, consumer_name, wholesale_name, cafe24_product_no, status")
         .eq("tenant_id", tenantId).eq("is_active", true)
         .or(`consumer_name.ilike.%${k}%,wholesale_name.ilike.%${k}%`)
         .order("registered_at", { ascending: false })
         .limit(30);
-      if (!cancelled) { setList((data ?? []) as OurProduct[]); setSearching(false); }
+      // 내 상품(registered) 먼저 — 같은 이름의 샘플과 헷갈리지 않게
+      const rank = (s: string | null) => (s === "registered" ? 0 : s === "inactive" ? 1 : 2);
+      if (!cancelled) { setList(((data ?? []) as OurProduct[]).sort((a, b) => rank(a.status) - rank(b.status))); setSearching(false); }
     }, 250);
     return () => { cancelled = true; clearTimeout(t); };
   }, [q, tenantId]);
@@ -272,7 +275,7 @@ function LinkModal({ row, tenantId, onClose, onLinked }: {
       .eq("tenant_id", tenantId).eq("id", p.id);
     setSaving(false);
     if (e2) { alert(`연결 실패: ${e2.message}`); return; }
-    onLinked({ id: p.id, name }, p.cafe24_product_no && p.cafe24_product_no !== row.productNo ? p.cafe24_product_no : null);
+    onLinked({ id: p.id, name, status: p.status }, p.cafe24_product_no && p.cafe24_product_no !== row.productNo ? p.cafe24_product_no : null);
   }
 
   return (
@@ -290,7 +293,13 @@ function LinkModal({ row, tenantId, onClose, onLinked }: {
             {!searching && list.map(p => (
               <button key={p.id} type="button" disabled={saving} onClick={() => pick(p)}
                 className="w-full flex items-center justify-between gap-3 px-3 py-2 text-left hover:bg-gray-50">
-                <span className="text-xs text-black truncate">{p.consumer_name || p.wholesale_name || "(이름 없음)"}</span>
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className={"shrink-0 px-1.5 py-0.5 text-[10px] rounded border " + (p.status === "registered" ? "border-black text-black" : "border-gray-300 text-gray-400")}>
+                    {p.status === "registered" ? "내 상품" : p.status === "inactive" ? "비활성" : "샘플"}
+                  </span>
+                  <span className="text-xs text-black truncate">{p.consumer_name || p.wholesale_name || "(이름 없음)"}</span>
+                  {p.wholesale_name && p.consumer_name && <span className="text-[11px] text-gray-400 truncate">{p.wholesale_name}</span>}
+                </span>
                 <span className="text-[11px] text-gray-400 shrink-0">
                   {p.cafe24_product_no ? (p.cafe24_product_no === row.productNo ? "현재 연결" : `카페24 ${p.cafe24_product_no}번과 연결됨`) : "미연결"}
                 </span>
