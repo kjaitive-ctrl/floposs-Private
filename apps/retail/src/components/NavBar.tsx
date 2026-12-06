@@ -10,6 +10,7 @@ const LINKS: { href: string; label: string }[] = [
   { href: "/samples", label: "샘플" },
   { href: "/products", label: "내 상품" },
   { href: "/product-status", label: "상품현황" },
+  { href: "/curation", label: "큐레이션" },
   { href: "/purchase-order", label: "주문" },
   { href: "/shipping", label: "출고" },
   { href: "/accounting", label: "회계" },
