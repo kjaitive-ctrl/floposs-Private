@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/api/cafe24/keepalive", "schedule": "0 18 * * *" }
+  ]
+}

@@ -76,43 +76,88 @@ export function refreshAccessToken(mallId: string, refreshToken: string): Promis
 // 유효한 access token 반환. null = 미연동 or refresh 실패.
 export interface ValidToken { mall_id: string; access_token: string; }
 
-// expires_at 필드가 ISO string / Unix초 / Unix ms 어느 형식이든 ms 반환
-function parseExpiresAtMs(raw: unknown): number {
+// 시각 → ms. 숫자(Unix 초/ms) 또는 문자열.
+// ⚠️ 카페24 토큰 응답 시각("2026-12-07T05:30:15.000")은 시간대 표시 없는 **한국시간**.
+//    그냥 Date.parse 하면 서버(UTC)가 9시간 늦게 읽어 만료된 토큰을 계속 씀 → "연동이 자꾸 풀림" 원인 (2026-12-07 수정)
+function parseCafe24TimeMs(raw: unknown): number {
   if (!raw) return 0;
   if (typeof raw === "number") return raw > 1e12 ? raw : raw * 1000;
-  const ts = Date.parse(String(raw));
+  const s = String(raw).trim();
+  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(s);
+  const ts = Date.parse(hasZone ? s : s + "+09:00");
   if (!isNaN(ts)) return ts;
-  const n = Number(raw);
+  const n = Number(s);
   return isNaN(n) ? 0 : (n > 1e12 ? n : n * 1000);
 }
 
+// 토큰 응답 → DB에 저장할 만료 시각(정확한 ISO). 응답의 시간대 해석에 기대지 않도록
+// "발급시각→만료시각 간격"을 지금 시각에 더해 계산 (issued_at 없으면 한국시간 해석값 사용)
+export function tokenExpiryIso(t: Cafe24Token & { issued_at?: string }): { expires_at: string; refresh_expires_at: string | null } {
+  const now = Date.now();
+  const issued = parseCafe24TimeMs(t.issued_at);
+  const acc = parseCafe24TimeMs(t.expires_at);
+  const ref = parseCafe24TimeMs(t.refresh_token_expires_at);
+  const accMs = issued && acc ? now + (acc - issued) : acc || now + 2 * 60 * 60_000;
+  const refMs = issued && ref ? now + (ref - issued) : ref || 0;
+  return { expires_at: new Date(accMs).toISOString(), refresh_expires_at: refMs ? new Date(refMs).toISOString() : null };
+}
+
+const ACCESS_SAFE_MS = 100 * 60_000; // access token 2시간 → 마지막 갱신 100분 지나면 무조건 갱신 (저장된 만료시각이 틀려도 안전)
+const LOCK_MS = 30_000;              // 갱신 중 표시 (동시에 여러 요청이 갱신하면 refresh token이 꼬여 연동이 끊김)
+
 export async function getValidTokenForTenant(tenantId: string, forceRefresh = false): Promise<ValidToken | null> {
   const db = _admin();
-  const { data } = await db
+  const read = async () => (await db
     .from("tenant_cafe24_tokens")
-    .select("mall_id, access_token, refresh_token, expires_at")
+    .select("mall_id, access_token, refresh_token, expires_at, updated_at")
     .eq("retail_tenant_id", tenantId)
-    .single();
+    .single()).data;
+  const data = await read();
   if (!data) return null;
 
-  const expiresMs = parseExpiresAtMs(data.expires_at);
-  const needsRefresh = forceRefresh || expiresMs < Date.now() + 10 * 60_000;
+  const now = Date.now();
+  const updatedMs = data.updated_at ? Date.parse(data.updated_at) : 0;
+  const needsRefresh = forceRefresh
+    || Date.parse(data.expires_at) < now + 10 * 60_000
+    || updatedMs < now - ACCESS_SAFE_MS;
+  if (!needsRefresh) return { mall_id: data.mall_id, access_token: data.access_token };
 
-  if (needsRefresh) {
-    try {
-      const t = await refreshAccessToken(data.mall_id, data.refresh_token);
-      // expires_at을 항상 안전한 ISO string으로 저장 (cafe24 응답 형식 무관)
-      const newExpiresAt = new Date(parseExpiresAtMs(t.expires_at) || Date.now() + 2 * 60 * 60_000).toISOString();
-      await db.from("tenant_cafe24_tokens").update({
-        access_token: t.access_token,
-        expires_at: newExpiresAt,
-        ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
-        updated_at: new Date().toISOString(),
-      }).eq("retail_tenant_id", tenantId);
-      return { mall_id: data.mall_id, access_token: t.access_token };
-    } catch { return null; }
+  // 갱신 자리 잡기: 아직 아무도 안 바꿨고(refresh_token 같음) 30초 안에 갱신한 적 없을 때만 내가 갱신
+  const lockIso = new Date(now).toISOString();
+  const { data: claimed } = await db.from("tenant_cafe24_tokens")
+    .update({ updated_at: lockIso })
+    .eq("retail_tenant_id", tenantId)
+    .eq("refresh_token", data.refresh_token)
+    .or(`updated_at.is.null,updated_at.lt.${new Date(now - LOCK_MS).toISOString()}`)
+    .select("retail_tenant_id");
+
+  if (!claimed?.length) {
+    // 다른 요청이 막 갱신 중/갱신 완료 → 잠깐 기다렸다 새 토큰 사용
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      const again = await read();
+      if (again && again.refresh_token !== data.refresh_token) return { mall_id: again.mall_id, access_token: again.access_token };
+    }
+    const last = await read();
+    return last ? { mall_id: last.mall_id, access_token: last.access_token } : null;
   }
-  return { mall_id: data.mall_id, access_token: data.access_token };
+
+  try {
+    const t = await refreshAccessToken(data.mall_id, data.refresh_token);
+    const exp = tokenExpiryIso(t);
+    await db.from("tenant_cafe24_tokens").update({
+      access_token: t.access_token,
+      expires_at: exp.expires_at,
+      ...(exp.refresh_expires_at ? { refresh_expires_at: exp.refresh_expires_at } : {}),
+      ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
+      updated_at: new Date().toISOString(),
+    }).eq("retail_tenant_id", tenantId);
+    return { mall_id: data.mall_id, access_token: t.access_token };
+  } catch {
+    // refresh token 자체가 만료/무효 → 재연동 필요. 자리는 풀어 둠
+    await db.from("tenant_cafe24_tokens").update({ updated_at: data.updated_at }).eq("retail_tenant_id", tenantId).eq("updated_at", lockIso);
+    return null;
+  }
 }
 
 // Admin API 호출 (Bearer + 버전 헤더). path 예: "products", "categories"

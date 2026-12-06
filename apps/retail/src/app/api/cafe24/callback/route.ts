@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase-server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { exchangeCodeForToken } from "@/lib/cafe24";
+import { exchangeCodeForToken, tokenExpiryIso } from "@/lib/cafe24";
 
 // 카페24 OAuth 콜백. code + state 수신 → CSRF 검증 → 토큰 교환 → tenant_cafe24_tokens 박제.
 // tenant_id 는 같은 브라우저 세션(쿠키)에서 복원. mall_id 는 authorize 때 심은 쿠키.
@@ -23,13 +23,14 @@ export async function GET(req: NextRequest) {
 
   try {
     const t = await exchangeCodeForToken(mallId, code);
+    const exp = tokenExpiryIso(t); // 카페24 시각=한국시간(시간대 표시 없음) → 정확한 ISO로
     await supabaseAdmin.from("tenant_cafe24_tokens").upsert({
       retail_tenant_id: tenantId,
       mall_id: mallId,
       access_token: t.access_token,
       refresh_token: t.refresh_token,
-      expires_at: t.expires_at,
-      refresh_expires_at: t.refresh_token_expires_at ?? null,
+      expires_at: exp.expires_at,
+      refresh_expires_at: exp.refresh_expires_at,
       scope: (t.scopes ?? []).join(","),
       updated_at: new Date().toISOString(),
     }, { onConflict: "retail_tenant_id" });
