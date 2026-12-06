@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { styles } from "@/common/styles";
 import { addOrderItem } from "@/lib/purchaseOrder";
@@ -92,17 +92,34 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
     let alive = true;
     setShootMemo(null);
     supabase.from("styling_shoots").select("memo").eq("id", shootId).maybeSingle()
-      .then(({ data, error }) => { if (alive && !error && data) setShootMemo((data as { memo: string | null }).memo ?? ""); });
+      .then(({ data, error }) => {
+        if (!alive || error || !data) return;
+        const m = (data as { memo: string | null }).memo ?? "";
+        memoSaved.current[`shoot:${shootId}`] = m;
+        setShootMemo(m);
+      });
     return () => { alive = false; };
   }, [shootId]);
 
-  async function saveShootMemo(memo: string) {
-    if (!shootId || memo === shootMemo) return;
-    setShootMemo(memo);
-    const { error } = await supabase.from("styling_shoots")
-      .update({ memo, updated_at: new Date().toISOString() }).eq("id", shootId);
-    if (error) setMsg({ text: `촬영 메모 저장 실패: ${error.message}`, error: true });
+  // 메모 저장 공통 — 입력이 0.7초 멈추면 저장, 칸에서 나가면 바로 저장.
+  // 저장해도 화면 state(defaultValue)는 안 바꿈: 한글 조합 중에 칸을 다시 그리면 마지막 글자가 잘려 저장됨.
+  const memoSaved = useRef<Record<string, string>>({});   // key → DB에 저장된 값
+  const memoTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  function queueMemo(key: string, value: string, write: (v: string) => PromiseLike<{ error: { message: string } | null }>, now = false) {
+    clearTimeout(memoTimers.current[key]);
+    const run = async () => {
+      delete memoTimers.current[key];
+      if (memoSaved.current[key] === value) return;
+      memoSaved.current[key] = value;
+      const { error } = await write(value);
+      if (error) { delete memoSaved.current[key]; setMsg({ text: `메모 저장 실패: ${error.message}`, error: true }); }
+    };
+    if (now) run(); else memoTimers.current[key] = setTimeout(run, 700);
   }
+  const writeShootMemo = (id: string) => (memo: string) => supabase.from("styling_shoots")
+    .update({ memo, updated_at: new Date().toISOString() }).eq("id", id);
+  const writeLookMemo = (id: string) => (memo: string) => supabase.from("styling_looks")
+    .update({ memo, updated_at: new Date().toISOString() }).eq("id", id);
 
   const load = useCallback(async () => {
     if (!shootId) return;
@@ -124,6 +141,7 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
         (os ?? []).forEach(o => { ordMap[o.id] = { received_quantity: o.received_quantity, sample_product_id: o.sample_product_id }; });
       }
     }
+    (ls ?? []).forEach(l => { if (!memoTimers.current[`look:${l.id}`]) memoSaved.current[`look:${l.id}`] = l.memo ?? ""; });
     setLooks(ls ?? []);
     setCells(map);
     setOrders(ordMap);
@@ -171,14 +189,6 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
       .insert({ tenant_id: tenantId, shoot_id: shootId, memo: "", sort_order: next }).select("id,memo,sort_order").single();
     if (error || !data) { setMsg({ text: `코디 추가 실패: ${error?.message}`, error: true }); return; }
     setLooks(prev => [...prev, data]);
-  }
-
-  async function saveMemo(look: Look, memo: string) {
-    if (memo === look.memo) return;
-    setLooks(prev => prev.map(l => l.id === look.id ? { ...l, memo } : l));
-    const { error } = await supabase.from("styling_looks")
-      .update({ memo, updated_at: new Date().toISOString() }).eq("id", look.id);
-    if (error) setMsg({ text: `메모 저장 실패: ${error.message}`, error: true });
   }
 
   async function removeLook(look: Look) {
@@ -393,7 +403,8 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
       {/* 촬영 메모 — 촬영마다 1개, 글이 길어지면 칸이 늘어남. 칸에서 나오면 저장 */}
       {shootId && shootMemo !== null && (
         <textarea key={shootId} defaultValue={shootMemo} placeholder="이번 촬영 메모 (자유롭게)" rows={2}
-          onBlur={e => saveShootMemo(e.currentTarget.value)}
+          onChange={e => queueMemo(`shoot:${shootId}`, e.currentTarget.value, writeShootMemo(shootId))}
+          onBlur={e => queueMemo(`shoot:${shootId}`, e.currentTarget.value, writeShootMemo(shootId), true)}
           // 높이는 CSS(field-sizing)가 글 길이에 맞춤 — JS로 높이를 0→다시 늘리면 화면이 순간 줄어 스크롤이 맨 위로 튐
           className="block w-full max-w-4xl mb-3 px-2 py-1.5 text-xs leading-5 min-h-[3.25rem] [field-sizing:content] border border-gray-300 rounded bg-white text-black placeholder:text-gray-400 resize-y focus:outline-none focus:border-black" />
       )}
@@ -427,7 +438,8 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
                         className="px-1 text-[10px] text-gray-400 hover:text-black disabled:opacity-20">▼</button>
                     </div>
                     <textarea defaultValue={look.memo} placeholder="메모"
-                      onBlur={e => saveMemo(look, e.currentTarget.value)}
+                      onChange={e => queueMemo(`look:${look.id}`, e.currentTarget.value, writeLookMemo(look.id))}
+                      onBlur={e => queueMemo(`look:${look.id}`, e.currentTarget.value, writeLookMemo(look.id), true)}
                       className="flex-1 h-[6.75rem] px-1.5 py-1 text-xs bg-transparent text-black resize-none focus:outline-none focus:bg-white focus:ring-1 focus:ring-black focus:ring-inset" />
                   </div>
                   <button type="button" onClick={() => removeLook(look)} title="이 코디 줄 삭제"
