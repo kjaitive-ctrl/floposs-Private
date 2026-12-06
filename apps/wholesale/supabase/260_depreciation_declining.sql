@@ -147,7 +147,7 @@ RETURNS TABLE (id UUID, name TEXT, asset_type TEXT, account_name TEXT, acquired_
                source_journal_line_id UUID, memo TEXT,
                end_month DATE, accumulated BIGINT, book_value BIGINT, year_amount BIGINT, last_amount BIGINT,
                start_month DATE)
-LANGUAGE sql STABLE AS $
+LANGUAGE sql STABLE AS $$
   SELECT f.id, f.name, f.asset_type, a.name, f.acquired_date, f.cost, f.useful_life_years, f.method,
          f.opening_accumulated, f.opening_through, f.source_journal_line_id, f.memo,
          sch.end_month,
