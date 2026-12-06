@@ -6,9 +6,9 @@ import { styles } from "@/common/styles";
 import { useTenant } from "@/lib/TenantContext";
 import {
   cartesian, emptyRow, joinUniq, materialToText, newKey, split, textToMaterial,
-  vKeyCombo, vKeyVar,
-  type DbProduct, type EditableRow, type Variant,
+  type DbProduct, type EditableRow,
 } from "@/lib/samplesUtils";
+import { syncProductVariants } from "@/lib/variantSync";
 import { formatComma, formatShortDate, parseDigits, parseShortDate } from "@/lib/format";
 import SizeModal from "@/components/SizeModal";
 import MemoModal from "@/components/MemoModal";
@@ -90,7 +90,6 @@ function ShortDateInput({
 export default function SamplesPage() {
   const { tenant, loading: tenantLoading, error: tenantError } = useTenant();
   const [rows, setRows] = useState<EditableRow[]>([emptyRow()]);
-  const [variantsMap, setVariantsMap] = useState<Record<string, Variant[]>>({});
   const [loading, setLoading] = useState(true);
   const [sizeModalRow, setSizeModalRow] = useState<EditableRow | null>(null);
   const [memoModalRow, setMemoModalRow] = useState<EditableRow | null>(null);
@@ -168,12 +167,10 @@ export default function SamplesPage() {
     }
   }
 
-  // saveRow callback 안에서 항상 최신 rows/variantsMap 참조 — render 후 effect 에서 ref 갱신.
+  // saveRow callback 안에서 항상 최신 rows 참조 — render 후 effect 에서 ref 갱신.
   // (render 중 ref 갱신은 react-hooks/refs 룰 위반. user action/setTimeout 시점엔 effect 완료 후라 안전.)
   const rowsRef = useRef(rows);
-  const variantsRef = useRef(variantsMap);
   useEffect(() => { rowsRef.current = rows; });
-  useEffect(() => { variantsRef.current = variantsMap; });
 
   // 자동저장 hook — saveRow 가 INSERT/UPDATE 분기 + variants compare-and-update.
   // hook 이 timers/inFlight/dirtyAgain + setSaveStatus 관리. Enter 트리거는 runSave 직접 호출.
@@ -273,7 +270,7 @@ export default function SamplesPage() {
         // variants INSERT — sort_order 명시 박제 (마이그 033 정공법, 1ms hack 폐기)
         const combos = cartesian(o1, o2, o3);
         if (combos.length > 0) {
-          const { data: vData } = await supabase.from("product_variants").insert(
+          const { error: vErr } = await supabase.from("product_variants").insert(
             combos.map((c, i) => ({
               product_id: data.id,
               color: c.o1 || null,
@@ -281,12 +278,11 @@ export default function SamplesPage() {
               option3: c.o3 || null,
               sort_order: i + 1,
             }))
-          ).select("id, color, size, option3, sort_order");
-          if (vData) {
-            setVariantsMap(m => ({ ...m, [data.id]: vData as Variant[] }));
+          );
+          if (vErr) {
+            console.error("variants INSERT 실패:", vErr);
+            alert(`옵션 저장 실패: ${vErr.message}`);
           }
-        } else {
-          setVariantsMap(m => ({ ...m, [data.id]: [] }));
         }
 
         return { ok: true };
@@ -318,53 +314,14 @@ export default function SamplesPage() {
         return { ok: false };
       }
 
-      // ─────────── variants compare-and-update ───────────
-      const newCombos = cartesian(o1, o2, o3);
-      const newKeys = new Set(newCombos.map(vKeyCombo));
-      const oldVariants = variantsRef.current[row.id] ?? [];
-      const oldKeys = new Set(oldVariants.map(vKeyVar));
-
-      const toInsert = newCombos.filter(c => !oldKeys.has(vKeyCombo(c)));
-      const toDeactivate = oldVariants.filter(v => !newKeys.has(vKeyVar(v)) && v.id);
-
-      if (toInsert.length > 0) {
-        // sort_order 명시 — 기존 max(sort_order) + 1 부터 이어감
-        const maxSort = Math.max(0, ...oldVariants.map(v => v.sort_order ?? 0));
-        const { data: vData, error: vErr } = await supabase.from("product_variants").insert(
-          toInsert.map((c, i) => ({
-            product_id: row.id,
-            color: c.o1 || null,
-            size: c.o2 || null,
-            option3: c.o3 || null,
-            sort_order: maxSort + i + 1,
-          }))
-        ).select("id, color, size, option3, sort_order");
-        if (vErr) {
-          console.error("variants INSERT 실패:", vErr);
-          alert(`옵션 저장 실패: ${vErr.message}\n(옛 inactive variants 와 UNIQUE 충돌 가능성 — SQL 로 정리 필요)`);
-          return { ok: false };
-        }
-        if (vData) {
-          setVariantsMap(m => ({
-            ...m,
-            [row.id!]: [...(m[row.id!] ?? []), ...(vData as Variant[])],
-          }));
-        }
-      }
-      if (toDeactivate.length > 0) {
-        await supabase.from("product_variants")
-          .update({ is_active: false })
-          .in("id", toDeactivate.map(v => v.id!));
-        setVariantsMap(m => ({
-          ...m,
-          [row.id!]: (m[row.id!] ?? []).filter(v => !toDeactivate.some(d => d.id === v.id)),
-        }));
-      }
-
-      // 진행(바코드 발급된) 상품에 옵션을 추가하면 새 variant 는 바코드가 없음
-      // (issue_product_barcode 는 진행 시점만 발급) → 채워줌. 샘플 상태면 RPC noop. 마이그 203.
-      if (toInsert.length > 0) {
-        await supabase.rpc("sync_variant_barcodes", { p_product_id: row.id });
+      // ─────────── variants — SKU 유지하며 맞추기 ───────────
+      // 글자를 고치면 같은 SKU 이름만 바꾸고, 지웠던 옵션을 다시 적으면 예전 SKU 를 다시 켬.
+      // (예전엔 끄고 새로 만들어서 주문·재고와 SKU 가 끊겼음 — lib/variantSync.ts)
+      const sync = await syncProductVariants(row.id, { color: o1, size: o2, option3: o3 });
+      if (sync.error) {
+        console.error("variants sync 실패:", sync.error);
+        alert(`옵션 저장 실패: ${sync.error}`);
+        return { ok: false };
       }
 
       return { ok: true };
@@ -399,7 +356,6 @@ export default function SamplesPage() {
       .range(offset, offset + pageSize - 1);
     const items = (data ?? []) as DbProduct[];
     setTotal(count ?? 0);
-    const vMap: Record<string, Variant[]> = {};
     const editable: EditableRow[] = items.map(p => {
       // 마이그 033 — sort_order 정공법으로 정렬 통일 (joinUniq 결과 = chip 순)
       const active = (p.product_variants ?? [])
@@ -409,7 +365,6 @@ export default function SamplesPage() {
         id: v.id, color: v.color, size: v.size, option3: v.option3,
         sort_order: (v as { sort_order?: number }).sort_order ?? 0,
       }));
-      vMap[p.id] = vs;
       return {
         _key: newKey(),
         id: p.id,
@@ -439,7 +394,6 @@ export default function SamplesPage() {
         progress_memo: "",
       };
     });
-    setVariantsMap(vMap);
     // 빈 draft 는 page=1 일 때만 표 최상단 (등록 가능 시점). page>1 에선 fetched 만.
     setRows(page === 1 ? [emptyRow(), ...editable] : editable);
     setLoading(false);
@@ -573,11 +527,6 @@ export default function SamplesPage() {
     }
     if (!confirm("이 샘플을 삭제하시겠습니까?")) return;
     await supabase.from("products").update({ is_active: false }).eq("id", row.id);
-    setVariantsMap(m => {
-      const n = { ...m };
-      delete n[row.id!];
-      return n;
-    });
     // 삭제로 row 빠진 자리에 다음 페이지의 row 채우려면 재조회 (total 도 갱신)
     if (tenant?.id) fetchItems(tenant.id);
   }
