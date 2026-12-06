@@ -23,12 +23,10 @@ interface Props {
   onCreated?: (account: Account) => void;
   onCreateFailed?: (name: string) => void;   // 새로 만들기 실패(같은 이름의 숨은 계정 등) — 조용히 넘어가지 않게
   onKeyDownNav?: (e: KeyboardEvent<HTMLInputElement>) => void;
-  // 자동으로 잡히는 계정(보통예금·부가세 등) — 고를 수 없고, 같은 이름으로 새로 만들지도 않음
-  reserved?: Account[];
 }
 
 export default function AccountCombobox({
-  id, tenantId, accounts, value, defaultGubunForNew, onTextChange, onPick, onCreated, onCreateFailed, onKeyDownNav, reserved = [],
+  id, tenantId, accounts, value, defaultGubunForNew, onTextChange, onPick, onCreated, onCreateFailed, onKeyDownNav,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -38,7 +36,6 @@ export default function AccountCombobox({
 
   const term = value.trim().toLowerCase();
   const hits = term ? accounts.filter(a => a.name.toLowerCase().includes(term)) : accounts;
-  const reservedHit = term ? reserved.find(a => a.name.toLowerCase() === term) : undefined;
 
   function openDropdown() {
     const el = inputRef.current;
@@ -68,7 +65,6 @@ export default function AccountCombobox({
     if (chosen) { onPick(chosen.id, chosen.name); return; }
     const trimmed = value.trim();
     if (!trimmed || busy) return;
-    if (reservedHit) { onCreateFailed?.(reservedHit.name); return; }   // 자동 계정 이름 — 새로 만들지 않음
     setBusy(true);
     const created = await addAccount(tenantId, trimmed, defaultGubunForNew);
     setBusy(false);
@@ -114,13 +110,7 @@ export default function AccountCombobox({
               <span className="font-medium text-black">{a.name}</span>
             </button>
           ))}
-          {reservedHit && (
-            <div className="px-3 py-2 text-gray-500 leading-snug">
-              <span className="text-gray-400 mr-1">{reservedHit.code}</span>
-              <span className="font-medium text-gray-700">{reservedHit.name}</span> 🔒 자동 — 통장 쪽은 늘 이 계정이라, 줄에는 반대쪽 계정을 적어요
-            </div>
-          )}
-          {term && !reservedHit && !accounts.some(a => a.name.toLowerCase() === term) && (
+          {term && !accounts.some(a => a.name.toLowerCase() === term) && (
             <button type="button" onMouseDown={e => { e.preventDefault(); commit(); }}
               className="w-full text-left px-3 py-2 text-primary font-medium hover:bg-gray-50">
               + &quot;{value.trim()}&quot; 새 계정 ({defaultGubunForNew})

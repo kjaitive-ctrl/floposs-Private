@@ -90,9 +90,6 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   // 엑셀처럼: 칸에 들어가면 전체 선택, 방향키 = 칸 이동. F2 = 칸 안에서 글자 사이 이동(편집)
   const editingCellRef = useRef<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
-  // 줄에서 고르는 계정 / 자동으로 잡히는 계정(보통예금·부가세대급금·부가세예수금 — 고를 수 없음)
-  const pickableAccounts = useMemo(() => accounts.filter(a => !a.is_system), [accounts]);
-  const systemAccounts = useMemo(() => accounts.filter(a => a.is_system), [accounts]);
   const [counterparties, setCounterparties] = useState<Counterparty[]>([]);
   const [items, setItems] = useState<CashLineItem[]>([]);
   const [cellValues, setCellValues] = useState<Record<string, string>>({});
@@ -204,7 +201,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     if (!bankId) return;
     setLoading(true);
     const [accs, cps, cells, calcMap, tenantRes, fc, fcLines, grp, closes, sum, sync] = await Promise.all([
-      loadAccounts(tenantId, { includeSystem: true }),   // 자동 계정도 알아야 "보통예금"을 새 계정으로 착각하지 않음
+      // 보통예금·부가세예수금 등도 줄에서 고를 수 있음 (계정대체 = 보통예금, 부가세 납부 = 부가세예수금)
+      loadAccounts(tenantId, { includeSystem: true }),
       loadCounterparties(tenantId),
       loadCashEntries(bankId, fromIso, toIso),
       loadPurchaseCalc(tenantId, fromIso, toIso),
@@ -725,18 +723,16 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         <td style={frozenStyle("acct")} className="bg-white border-b border-gray-100 px-1">
           <AccountCombobox
             id={`cmcell-${item.id}-acct`}
-            tenantId={tenantId} accounts={pickableAccounts} reserved={systemAccounts} value={item.account?.name ?? ""}
+            tenantId={tenantId} accounts={accounts} value={item.account?.name ?? ""}
             defaultGubunForNew={item.direction === "in" ? "매출" : "판관비"}
             onTextChange={text => patchItemLocal(item.id, { account: { code: item.account?.code ?? 0, name: text, gubun: item.account?.gubun ?? "판관비" } })}
             onPick={(id, name) => saveAccountForItem(item, id, name)}
             onCreated={acc => setAccounts(prev => [...prev, acc])}
             onCreateFailed={name => {
-              // 원래 계정으로 되돌리고 이유를 알림 — 보통예금 등은 자동으로 잡히는 반대쪽이라 줄에서 고를 계정이 아님
+              // 원래 계정으로 되돌리고 이유를 알림
               const prev = accounts.find(a => a.id === item.account_id);
               patchItemLocal(item.id, { account: prev ? { code: prev.code, name: prev.name, gubun: prev.gubun } : null });
-              setExcelMsg({ error: true, text: systemAccounts.some(a => a.name === name)
-                ? `"${name}"은 통장 입출금에서 자동으로 잡히는 쪽이라 줄에서 고르지 않아요 — 줄에는 반대쪽 계정(판관비·매출·매출채권 등)을 적어 주세요`
-                : `"${name}" 계정을 만들지 못했어요 — 같은 이름이 이미 있을 수 있어요 (설정 탭에서 확인)` });
+              setExcelMsg({ error: true, text: `"${name}" 계정을 만들지 못했어요 — 같은 이름이 이미 있을 수 있어요 (설정 탭에서 확인)` });
             }}
             onKeyDownNav={e => handleNav(e, item.id, "acct")}
           />
