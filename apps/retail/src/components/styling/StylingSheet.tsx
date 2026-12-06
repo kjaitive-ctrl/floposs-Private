@@ -85,6 +85,25 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
 
   useEffect(() => { loadShoots(); }, [loadShoots]);
 
+  // 촬영 메모 (마이그 267) — 따로 불러옴: 칸이 아직 없으면 메모 칸만 숨기고 시트는 그대로
+  const [shootMemo, setShootMemo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shootId) return;
+    let alive = true;
+    setShootMemo(null);
+    supabase.from("styling_shoots").select("memo").eq("id", shootId).maybeSingle()
+      .then(({ data, error }) => { if (alive && !error && data) setShootMemo((data as { memo: string | null }).memo ?? ""); });
+    return () => { alive = false; };
+  }, [shootId]);
+
+  async function saveShootMemo(memo: string) {
+    if (!shootId || memo === shootMemo) return;
+    setShootMemo(memo);
+    const { error } = await supabase.from("styling_shoots")
+      .update({ memo, updated_at: new Date().toISOString() }).eq("id", shootId);
+    if (error) setMsg({ text: `촬영 메모 저장 실패: ${error.message}`, error: true });
+  }
+
   const load = useCallback(async () => {
     if (!shootId) return;
     const { data: ls, error: e1 } = await supabase.from("styling_looks")
@@ -370,6 +389,14 @@ export default function StylingSheet({ tenantId }: { tenantId: string }) {
             </button>
           )}
         </div>
+      )}
+      {/* 촬영 메모 — 촬영마다 1개, 글이 길어지면 칸이 늘어남. 칸에서 나오면 저장 */}
+      {shootId && shootMemo !== null && (
+        <textarea key={shootId} defaultValue={shootMemo} placeholder="이번 촬영 메모 (자유롭게)" rows={2}
+          ref={el => { if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + 2 + "px"; } }}
+          onInput={e => { const el = e.currentTarget; el.style.height = "auto"; el.style.height = el.scrollHeight + 2 + "px"; }}
+          onBlur={e => saveShootMemo(e.currentTarget.value)}
+          className="block w-full max-w-4xl mb-3 px-2 py-1.5 text-xs leading-5 border border-gray-300 rounded bg-white text-black placeholder:text-gray-400 resize-none overflow-hidden focus:outline-none focus:border-black" />
       )}
       {msg && <div className={(msg.error ? styles.msgError : styles.msgOk) + " mb-3"}>{msg.text}</div>}
 
