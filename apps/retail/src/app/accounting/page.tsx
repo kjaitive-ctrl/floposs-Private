@@ -8,12 +8,14 @@ import CashMatrix from "@/components/accounting/CashMatrix";
 import JournalPanel from "@/components/accounting/JournalPanel";
 import AccountSettingsPanel from "@/components/accounting/AccountSettingsPanel";
 import VatPanel from "@/components/accounting/VatPanel";
+import DepreciationPanel from "@/components/accounting/DepreciationPanel";
 
 const TABS = [
   { key: "matrix", label: "입출금" },
   { key: "journal", label: "전표" },
   { key: "settings", label: "설정" },
   { key: "vat", label: "부가세자료" },
+  { key: "depreciation", label: "감가상각" },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 
@@ -44,6 +46,7 @@ export default function AccountingPage() {
           {tab === "journal" && <JournalPanel tenantId={tenant.id} fromIso={fromIso} toIso={toIso} label={label} />}
           {tab === "settings" && <AccountSettingsPanel tenantId={tenant.id} />}
           {tab === "vat" && <VatPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
+          {tab === "depreciation" && <DepreciationPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
         </>
       )}
     </main>

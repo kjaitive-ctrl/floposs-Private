@@ -479,12 +479,13 @@ export interface JournalEntry {
   memo: string | null;
   is_finalized: boolean;
   source_cash_entry_id: string | null;
+  source_asset_id?: string | null;   // 감가상각 전표 (마이그 259) — 자산 쪽에서 관리
   lines: JournalLine[];
 }
 
 export async function loadJournalEntries(tenantId: string, fromIso: string, toIso: string): Promise<JournalEntry[]> {
   const { data, error } = await supabase.from("journal_entries")
-    .select(`id, entry_no, entry_date, memo, is_finalized, source_cash_entry_id,
+    .select(`id, entry_no, entry_date, memo, is_finalized, source_cash_entry_id, source_asset_id,
       lines:journal_lines(id, account_id, counterparty_id, debit_amount, credit_amount, sort_order,
         account:accounts(code, name, gubun), counterparty:counterparties(id, name))`)
     .eq("tenant_id", tenantId).gte("entry_date", fromIso).lte("entry_date", toIso)
@@ -523,7 +524,69 @@ export async function createManualJournalEntry(
 
 // 자동생성 전표(source_cash_entry_id 있음)는 이 경로로 못 지움 — 그건 입출금 셀 쪽에서 관리.
 export async function deleteManualJournalEntry(id: string): Promise<{ error: string | null }> {
-  const { error } = await supabase.from("journal_entries").delete().eq("id", id).is("source_cash_entry_id", null);
+  const { error } = await supabase.from("journal_entries").delete().eq("id", id).is("source_cash_entry_id", null).is("source_asset_id", null);
   if (error) { console.error("deleteManualJournalEntry:", error); return { error: error.message }; }
   return { error: null };
+}
+
+// ── 감가상각 (마이그 259) ──────────────────────────────
+// 세법(법인세법 시행규칙 별표5) 기준내용연수 — 화면 위 기준표와 종류 고르기에 같이 씀
+// 정액(straight) · 정률(declining, 세법 미신고 시 비품 기본 — 마이그 260) · 즉시상각(immediate)
+export type DepMethod = "straight" | "declining" | "immediate";
+export type AssetType = "equipment" | "building_masonry" | "building_rc" | "other";
+export const ASSET_TYPES: { key: AssetType; label: string; example: string; years: number; range: string; basis: string }[] = [
+  { key: "equipment", label: "비품·공구·기구·차량", example: "휴대폰, 카메라, 조명, 컴퓨터, 가구, 차", years: 5, range: "4~6년", basis: "별표5 구분1" },
+  { key: "building_masonry", label: "건물 (연와·블록·콘크리트조 등)", example: "일반 건물", years: 20, range: "15~25년", basis: "별표5 구분3" },
+  { key: "building_rc", label: "건물 (철근콘크리트·철골)", example: "빌딩", years: 40, range: "30~50년", basis: "별표5 구분4" },
+  { key: "other", label: "기타", example: "직접 연수 입력", years: 5, range: "-", basis: "-" },
+];
+
+export interface FixedAsset {
+  id: string; name: string; asset_type: AssetType; account_name: string | null;
+  acquired_date: string; cost: number; useful_life_years: number; method: DepMethod;
+  opening_accumulated: number; opening_through: string | null; source_journal_line_id: string | null; memo: string | null;
+  end_month: string | null; accumulated: number; book_value: number; year_amount: number; last_amount: number;
+  start_month: string | null;
+}
+export interface AssetCandidate {
+  journal_line_id: string; entry_no: number; entry_date: string; account_id: string; account_name: string;
+  amount: number; counterparty: string | null; memo: string | null;
+}
+export interface FixedAssetInput {
+  name: string; asset_type: AssetType; account_id: string | null; source_journal_line_id: string | null;
+  acquired_date: string; start_month: string | null; cost: number; useful_life_years: number; method: DepMethod;
+  opening_accumulated: number; opening_through: string | null; memo: string | null;
+}
+
+// 지난 말일까지 빠진 감가상각 전표 채우기 (DB)
+export async function runDepreciation(): Promise<string | null> {
+  const { error } = await supabase.rpc("depreciation_run");
+  return error?.message ?? null;
+}
+export async function loadFixedAssets(asOf: string): Promise<{ assets: FixedAsset[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("depreciation_asset_list", { p_as_of: asOf });
+  const num = ["cost", "opening_accumulated", "accumulated", "book_value", "year_amount", "last_amount"] as const;
+  const assets = ((data ?? []) as FixedAsset[]).map(a => {
+    const o = { ...a };
+    for (const k of num) o[k] = Number(a[k] ?? 0);
+    return o;
+  });
+  return { assets, error: error?.message ?? null };
+}
+export async function loadAssetCandidates(): Promise<{ rows: AssetCandidate[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("depreciation_candidates");
+  return { rows: ((data ?? []) as AssetCandidate[]).map(r => ({ ...r, amount: Number(r.amount) })), error: error?.message ?? null };
+}
+export async function createFixedAsset(tenantId: string, input: FixedAssetInput): Promise<string | null> {
+  const { error } = await supabase.from("fixed_assets").insert({ tenant_id: tenantId, ...input });
+  return error?.message ?? null;
+}
+export async function updateFixedAsset(id: string, patch: Partial<FixedAssetInput>): Promise<string | null> {
+  const { error } = await supabase.from("fixed_assets").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
+}
+// 자산 지우기 — 그 자산 감가상각 전표도 같이 지워짐 (DB cascade)
+export async function deleteFixedAsset(id: string): Promise<string | null> {
+  const { error } = await supabase.from("fixed_assets").delete().eq("id", id);
+  return error?.message ?? null;
 }

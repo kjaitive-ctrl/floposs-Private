@@ -12,7 +12,7 @@ import AccountCombobox from "@/components/accounting/AccountCombobox";
 import CounterpartyCombobox from "@/components/accounting/CounterpartyCombobox";
 import {
   type Account, type Counterparty, type JournalEntry, type ManualJournalLineInput,
-  loadAccounts, loadCounterparties, loadJournalEntries, createManualJournalEntry, deleteManualJournalEntry,
+  loadAccounts, loadCounterparties, loadJournalEntries, createManualJournalEntry, deleteManualJournalEntry, runDepreciation,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
 
@@ -44,6 +44,7 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    await runDepreciation();   // 지난 말일까지 빠진 감가상각 전표 채우고 나서 목록 (마이그 259)
     const [accs, cps, list] = await Promise.all([
       loadAccounts(tenantId, { includeSystem: true }),
       loadCounterparties(tenantId),
@@ -140,12 +141,12 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
                         ))}
                       </td>
                       <td className={styles.tdCenter}>
-                        <span className={styles.badge + " " + (e.source_cash_entry_id ? styles.badgeRegistered : styles.badgeSample)}>
-                          {e.source_cash_entry_id ? "자동" : "수동"}
+                        <span className={styles.badge + " " + (e.source_cash_entry_id || e.source_asset_id ? styles.badgeRegistered : styles.badgeSample)}>
+                          {e.source_cash_entry_id ? "자동" : e.source_asset_id ? "감가상각" : "수동"}
                         </span>
                       </td>
                       <td className={styles.tdCenter}>
-                        {!e.source_cash_entry_id && (
+                        {!e.source_cash_entry_id && !e.source_asset_id && (
                           <button type="button" onClick={() => handleDelete(e)} className="text-gray-400 hover:text-red-600">삭제</button>
                         )}
                       </td>
