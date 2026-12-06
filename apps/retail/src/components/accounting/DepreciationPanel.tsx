@@ -20,7 +20,8 @@ interface Props { tenantId: string; anchor: Date; onAnchorChange: (d: Date) => v
 type Draft = {
   id: string | null;                    // 수정이면 자산 id
   mode: "journal" | "direct";
-  name: string; asset_type: AssetType; years: string; method: DepMethod;
+  name: string; model_number: string; serial_number: string;
+  asset_type: AssetType; years: string; method: DepMethod;
   acquired_date: string; start_month: string;   // YYYY-MM (비우면 산 달부터)
   cost: string; account_id: string | null; source_journal_line_id: string | null;
   opening_accumulated: string; opening_month: string;   // YYYY-MM (그 달 말일까지 누계)
@@ -73,7 +74,7 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
   function pick(c: AssetCandidate) {
     setPicking(false);
     setDraft({
-      id: null, mode: "journal", name: c.memo || c.counterparty || c.account_name, asset_type: "equipment", years: "5", method: defaultMethod("equipment"),
+      id: null, mode: "journal", name: c.memo || c.counterparty || c.account_name, model_number: "", serial_number: "", asset_type: "equipment", years: "5", method: defaultMethod("equipment"),
       acquired_date: c.entry_date, start_month: "", cost: String(c.amount), account_id: c.account_id, source_journal_line_id: c.journal_line_id,
       opening_accumulated: "", opening_month: "", memo: "",
     });
@@ -81,7 +82,7 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
   function openDirect() {
     setPicking(false);
     setDraft({
-      id: null, mode: "direct", name: "", asset_type: "equipment", years: "5", method: defaultMethod("equipment"),
+      id: null, mode: "direct", name: "", model_number: "", serial_number: "", asset_type: "equipment", years: "5", method: defaultMethod("equipment"),
       acquired_date: "", start_month: "", cost: "", account_id: null, source_journal_line_id: null,
       opening_accumulated: "", opening_month: prevMonth(), memo: "",
     });
@@ -90,6 +91,7 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
     setPicking(false);
     setDraft({
       id: a.id, mode: a.source_journal_line_id ? "journal" : "direct", name: a.name, asset_type: a.asset_type,
+      model_number: a.model_number ?? "", serial_number: a.serial_number ?? "",
       years: String(a.useful_life_years), method: a.method, acquired_date: a.acquired_date, start_month: a.start_month ? a.start_month.slice(0, 7) : "", cost: String(a.cost),
       account_id: null, source_journal_line_id: a.source_journal_line_id,
       opening_accumulated: a.opening_accumulated ? String(a.opening_accumulated) : "",
@@ -110,7 +112,8 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
     if (opening > cost) { setMsg({ text: "이미 상각한 누계가 취득가보다 클 수 없어요", error: true }); return; }
     if (opening > 0 && !draft.opening_month) { setMsg({ text: "누계가 몇 월까지인지 골라 주세요", error: true }); return; }
     const input: FixedAssetInput = {
-      name: draft.name.trim(), asset_type: draft.asset_type, account_id: draft.account_id,
+      name: draft.name.trim(), model_number: draft.model_number.trim() || null, serial_number: draft.serial_number.trim() || null,
+      asset_type: draft.asset_type, account_id: draft.account_id,
       source_journal_line_id: draft.source_journal_line_id, acquired_date: draft.acquired_date,
       start_month: draft.start_month ? `${draft.start_month}-01` : null, cost,
       useful_life_years: years, method: draft.method,
@@ -146,7 +149,6 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
   const q = candQ.trim().toLowerCase();
   const candShown = q ? candidates.filter(c => [c.memo, c.counterparty, c.account_name, c.entry_date, String(c.amount)].some(v => (v ?? "").toLowerCase().includes(q))) : candidates;
   const sum = (k: "cost" | "year_amount" | "accumulated" | "book_value") => assets.reduce((s, a) => s + a[k], 0);
-  const methodLabel = (a: { method: string; useful_life_years: number }) => a.method === "immediate" ? "즉시상각" : `${a.method === "declining" ? "정률" : "정액"} ${a.useful_life_years}년`;
 
   return (
     <div className="space-y-4">
@@ -240,15 +242,21 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
             {draft.id && <span className="ml-2 font-normal text-[12px] text-gray-500">저장하면 이 자산의 감가상각 전표를 지우고 다시 만들어요</span>}
           </div>
           <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 items-center max-w-2xl">
-            <span className="text-gray-500">자산 이름</span>
-            <input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="예: 아이폰 18 프로 (촬영용)" className={styles.inputSm} />
-            <span className="text-gray-500">종류</span>
+            <span className="text-gray-500">취득일</span>
+            <input type="date" value={draft.acquired_date} onChange={e => setDraft({ ...draft, acquired_date: e.target.value })} className={styles.inputSm + " w-44"} />
+            <span className="text-gray-500">자산명</span>
+            <input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder="예: 아이폰18프로" className={styles.inputSm} />
+            <span className="text-gray-500">모델번호</span>
+            <input value={draft.model_number} onChange={e => setDraft({ ...draft, model_number: e.target.value })} placeholder="예: MG8N4KH/A" className={styles.inputSm + " w-56"} />
+            <span className="text-gray-500">일련번호</span>
+            <input value={draft.serial_number} onChange={e => setDraft({ ...draft, serial_number: e.target.value })} placeholder="기기 일련번호" className={styles.inputSm + " w-56"} />
+            <span className="text-gray-500">자산유형</span>
             <select value={draft.asset_type} onChange={e => { const t = e.target.value as AssetType; setDraft({ ...draft, asset_type: t, years: t === "other" ? draft.years : String(typeOf(t).years), method: draft.method === "immediate" ? "immediate" : defaultMethod(t) }); }} className={styles.inputSm}>
               {ASSET_TYPES.map(t => <option key={t.key} value={t.key}>{t.label}{t.key !== "other" ? ` — ${t.years}년` : ""}</option>)}
             </select>
-            <span className="text-gray-500">방법 · 연수</span>
+            <span className="text-gray-500">정률/정액 · 연한</span>
             <div className="flex items-center gap-2">
-              <select value={draft.method} onChange={e => setDraft({ ...draft, method: e.target.value as "straight" | "immediate" })} className={styles.inputSm + " w-36"}>
+              <select value={draft.method} onChange={e => setDraft({ ...draft, method: e.target.value as DepMethod })} className={styles.inputSm + " w-36"}>
                 {draft.asset_type === "equipment" || draft.asset_type === "other" ? <option value="declining">정률법</option> : null}
                 <option value="straight">정액법</option>
                 <option value="immediate">즉시상각 (산 달에 전액)</option>
@@ -259,8 +267,6 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
                 {draft.asset_type !== "other" && <span className="text-[12px] text-gray-500">(세법 범위 {typeOf(draft.asset_type).range})</span>}
               </>)}
             </div>
-            <span className="text-gray-500">취득일</span>
-            <input type="date" value={draft.acquired_date} onChange={e => setDraft({ ...draft, acquired_date: e.target.value })} className={styles.inputSm + " w-44"} />
             <span className="text-gray-500">상각 시작월</span>
             <div className="flex items-center gap-2">
               <input type="month" value={draft.start_month} onChange={e => setDraft({ ...draft, start_month: e.target.value })} className={styles.inputSm + " w-36"} />
@@ -291,38 +297,46 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
         </div>
       )}
 
-      {/* 자산 목록 */}
-      <table className="w-full border-collapse text-[13px]">
+      {/* 자산 대장 — 취득일·자산명·모델번호·일련번호·정률/정액·자산유형·상각연한·취득가액·장부가액 */}
+      <div className="overflow-x-auto">
+      <table className="w-full min-w-[1200px] border-collapse text-[13px]">
         <thead>
-          <tr className="border-b border-gray-300 bg-gray-50 text-[12px] text-gray-600">
-            <th className="px-2 py-2 text-left">자산</th>
+          <tr className="border-b border-gray-300 bg-gray-50 text-[12px] text-gray-600 whitespace-nowrap">
             <th className="px-2 py-2 text-left w-24">취득일</th>
-            <th className="px-2 py-2 text-right w-28">취득가</th>
-            <th className="px-2 py-2 text-left w-24">방법</th>
-            <th className="px-2 py-2 text-left w-24">끝나는 달</th>
-            <th className="px-2 py-2 text-right w-24">월 상각비</th>
+            <th className="px-2 py-2 text-left">자산명</th>
+            <th className="px-2 py-2 text-left w-32">모델번호</th>
+            <th className="px-2 py-2 text-left w-32">일련번호</th>
+            <th className="px-2 py-2 text-left w-20">정률/정액</th>
+            <th className="px-2 py-2 text-left w-32">자산유형</th>
+            <th className="px-2 py-2 text-left w-24">상각연한</th>
+            <th className="px-2 py-2 text-right w-28">취득가액</th>
             <th className="px-2 py-2 text-right w-28">{year}년 상각비</th>
             <th className="px-2 py-2 text-right w-28">상각누계</th>
-            <th className="px-2 py-2 text-right w-28">장부가</th>
+            <th className="px-2 py-2 text-right w-28">장부가액</th>
             <th className="px-2 py-2 w-28"></th>
           </tr>
         </thead>
         <tbody>
           {loading ? (
-            <tr><td colSpan={10} className="px-2 py-6 text-center text-gray-400">불러오는 중…</td></tr>
+            <tr><td colSpan={12} className="px-2 py-6 text-center text-gray-400">불러오는 중…</td></tr>
           ) : assets.length === 0 ? (
-            <tr><td colSpan={10} className="px-2 py-6 text-center text-gray-400">등록한 자산이 없어요</td></tr>
+            <tr><td colSpan={12} className="px-2 py-6 text-center text-gray-400">등록한 자산이 없어요</td></tr>
           ) : assets.map(a => (
-            <tr key={a.id} className="border-b border-gray-100 hover:bg-gray-50">
+            <tr key={a.id} className="border-b border-gray-100 hover:bg-gray-50 align-top">
+              <td className="px-2 py-1.5 tabular-nums whitespace-nowrap">{a.acquired_date}</td>
               <td className="px-2 py-1.5">
                 <div className="font-medium">{a.name}</div>
-                <div className="text-[11px] text-gray-500">{typeOf(a.asset_type).label}{a.account_name ? ` · ${a.account_name}` : ""}{a.source_journal_line_id ? " · 전표에서" : " · 직접 등록"}{a.memo ? ` · ${a.memo}` : ""}</div>
+                <div className="text-[11px] text-gray-500">{a.source_journal_line_id ? "전표에서" : "직접 등록"}{a.start_month ? ` · ${a.start_month.slice(0, 7)}부터 상각` : ""}{a.memo ? ` · ${a.memo}` : ""}</div>
               </td>
-              <td className="px-2 py-1.5 tabular-nums">{a.acquired_date}</td>
+              <td className="px-2 py-1.5 font-mono text-[12px]">{a.model_number ?? ""}</td>
+              <td className="px-2 py-1.5 font-mono text-[12px]">{a.serial_number ?? ""}</td>
+              <td className="px-2 py-1.5 whitespace-nowrap">{a.method === "declining" ? "정률" : a.method === "straight" ? "정액" : "즉시"}</td>
+              <td className="px-2 py-1.5">{typeOf(a.asset_type).label}</td>
+              <td className="px-2 py-1.5 whitespace-nowrap">
+                {a.method === "immediate" ? "—" : `${a.useful_life_years}년`}
+                {a.end_month && <div className="text-[11px] text-gray-500">{a.end_month.slice(0, 7)}까지</div>}
+              </td>
               <td className="px-2 py-1.5 text-right tabular-nums">{formatComma(a.cost)}</td>
-              <td className="px-2 py-1.5">{methodLabel(a)}</td>
-              <td className="px-2 py-1.5 tabular-nums">{a.end_month ? a.end_month.slice(0, 7) : "—"}</td>
-              <td className="px-2 py-1.5 text-right tabular-nums">{a.book_value > 0 && a.last_amount ? formatComma(a.last_amount) : "—"}</td>
               <td className="px-2 py-1.5 text-right tabular-nums">{formatComma(a.year_amount)}</td>
               <td className="px-2 py-1.5 text-right tabular-nums">{formatComma(a.accumulated)}</td>
               <td className="px-2 py-1.5 text-right tabular-nums font-semibold">{formatComma(a.book_value)}</td>
@@ -336,9 +350,8 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
         {assets.length > 0 && (
           <tfoot>
             <tr className="border-t border-gray-300 font-semibold">
-              <td className="px-2 py-2">합계 {assets.length}건</td><td></td>
+              <td className="px-2 py-2" colSpan={7}>합계 {assets.length}건</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatComma(sum("cost"))}</td>
-              <td></td><td></td><td></td>
               <td className="px-2 py-2 text-right tabular-nums">{formatComma(sum("year_amount"))}</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatComma(sum("accumulated"))}</td>
               <td className="px-2 py-2 text-right tabular-nums">{formatComma(sum("book_value"))}</td>
@@ -347,6 +360,7 @@ export default function DepreciationPanel({ tenantId, anchor, onAnchorChange }: 
           </tfoot>
         )}
       </table>
+      </div>
     </div>
   );
 }

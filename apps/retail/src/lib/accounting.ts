@@ -546,14 +546,15 @@ export interface FixedAsset {
   acquired_date: string; cost: number; useful_life_years: number; method: DepMethod;
   opening_accumulated: number; opening_through: string | null; source_journal_line_id: string | null; memo: string | null;
   end_month: string | null; accumulated: number; book_value: number; year_amount: number; last_amount: number;
-  start_month: string | null;
+  start_month: string | null; model_number: string | null; serial_number: string | null;
 }
 export interface AssetCandidate {
   journal_line_id: string; entry_no: number; entry_date: string; account_id: string; account_name: string;
   amount: number; counterparty: string | null; memo: string | null;
 }
 export interface FixedAssetInput {
-  name: string; asset_type: AssetType; account_id: string | null; source_journal_line_id: string | null;
+  name: string; model_number: string | null; serial_number: string | null;   // 마이그 261
+  asset_type: AssetType; account_id: string | null; source_journal_line_id: string | null;
   acquired_date: string; start_month: string | null; cost: number; useful_life_years: number; method: DepMethod;
   opening_accumulated: number; opening_through: string | null; memo: string | null;
 }
