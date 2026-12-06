@@ -5,6 +5,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { styles } from "@/common/styles";
+import { markRead, readSet } from "@/lib/qnaRead";
+
+// 메뉴 빨간 숫자와 같은 기준: 최근 7일 문의 (시간대 없으면 한국시간)
+const isRecent = (s: string) =>
+  Date.parse(/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) ? s : s + "+09:00") >= Date.now() - 7 * 24 * 60 * 60_000;
 
 interface Reply { articleNo: number; createdAt: string; writer: string | null; content: string }
 interface Item {
@@ -32,6 +37,8 @@ export default function QnaPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<Item | null>(null);
+  const [read, setRead] = useState<Set<string>>(new Set());
+  useEffect(() => { setRead(readSet()); }, []);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -95,8 +102,12 @@ export default function QnaPage() {
             </thead>
             <tbody>
               {rows.map(i => (
-                <tr key={`${i.boardNo}:${i.articleNo}`} className={styles.tr + " cursor-pointer"} onClick={() => setOpen(i)}>
-                  <td className={styles.tdCenter}>
+                <tr key={`${i.boardNo}:${i.articleNo}`} className={styles.tr + " cursor-pointer"}
+                  onClick={() => { const k = `${i.boardNo}:${i.articleNo}`; markRead(k); setRead(s => new Set(s).add(k)); setOpen(i); }}>
+                  <td className={styles.tdCenter + " relative"}>
+                    {!read.has(`${i.boardNo}:${i.articleNo}`) && isRecent(i.createdAt) && (
+                      <span className="absolute left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-red-600" title="아직 안 열어본 새 문의" />
+                    )}
                     {i.answered
                       ? <span className="text-gray-400">답변완료</span>
                       : <span className="px-1.5 py-0.5 rounded bg-black text-white text-[11px]">미답변</span>}
