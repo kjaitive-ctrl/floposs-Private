@@ -7,6 +7,7 @@ import { monthRange } from "@/lib/accounting";
 import CashMatrix from "@/components/accounting/CashMatrix";
 import JournalPanel from "@/components/accounting/JournalPanel";
 import AccountSettingsPanel from "@/components/accounting/AccountSettingsPanel";
+import VatPanel from "@/components/accounting/VatPanel";
 
 const TABS = [
   { key: "matrix", label: "입출금" },
@@ -42,7 +43,7 @@ export default function AccountingPage() {
           {tab === "matrix" && <CashMatrix tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
           {tab === "journal" && <JournalPanel tenantId={tenant.id} fromIso={fromIso} toIso={toIso} label={label} />}
           {tab === "settings" && <AccountSettingsPanel tenantId={tenant.id} />}
-          {tab === "vat" && <div className={styles.cardSm + " text-xs text-gray-400"}>준비 중이에요.</div>}
+          {tab === "vat" && <VatPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
         </>
       )}
     </main>

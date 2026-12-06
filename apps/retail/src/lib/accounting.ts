@@ -243,6 +243,38 @@ export async function loadTransferRows(bankId: string, date: string): Promise<{ 
   return { rows: ((data ?? []) as TransferSourceRow[]).map(r => ({ ...r, amount: Number(r.amount) })), error: error?.message ?? null };
 }
 
+// ── 부가세자료 (마이그 258) ──────────────────────────────
+// 거래처별 그 달 상품매입 합계 — 확정된 날만 total 에, 확정 안 된 금액은 unconfirmed_* 로 (경고용). 계산은 DB.
+export interface VatStatementRow {
+  counterparty_id: string | null; counterparty: string;
+  total: number; supply: number; vat: number;
+  unconfirmed_total: number; unconfirmed_days: number;
+}
+export async function loadVatPurchaseStatement(from: string, to: string): Promise<{ rows: VatStatementRow[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("vat_purchase_statement", { p_from: from, p_to: to });
+  const rows = ((data ?? []) as VatStatementRow[]).map(r => ({
+    ...r, total: Number(r.total), supply: Number(r.supply), vat: Number(r.vat),
+    unconfirmed_total: Number(r.unconfirmed_total), unconfirmed_days: Number(r.unconfirmed_days),
+  }));
+  return { rows, error: error?.message ?? null };
+}
+
+// 그림에 들어가는 사업자 정보 — 매장(tenants) 한 곳에서 읽고 씀
+export interface BizInfo {
+  store_name: string | null; company_name: string | null; owner_name: string | null;
+  business_number: string | null; address: string | null; biz_address: string | null;
+  business_type: string | null; business_category: string | null; tax_invoice_email: string | null;
+}
+const BIZ_COLS = "store_name, company_name, owner_name, business_number, address, biz_address, business_type, business_category, tax_invoice_email";
+export async function loadBizInfo(tenantId: string): Promise<{ info: BizInfo | null; error: string | null }> {
+  const { data, error } = await supabase.from("tenants").select(BIZ_COLS).eq("id", tenantId).maybeSingle();
+  return { info: (data as BizInfo | null) ?? null, error: error?.message ?? null };
+}
+export async function saveBizInfo(tenantId: string, patch: Partial<Pick<BizInfo, "biz_address" | "business_type" | "business_category">>): Promise<string | null> {
+  const { error } = await supabase.from("tenants").update(patch).eq("id", tenantId);
+  return error?.message ?? null;
+}
+
 // ── 매트릭스 행 (cash_line_items) ──────────────────────────────
 const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order, kind, bank_account_id, group_id";
 
