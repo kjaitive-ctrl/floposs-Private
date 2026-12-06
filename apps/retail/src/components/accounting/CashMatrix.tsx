@@ -687,8 +687,9 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           )}
         </td>
         <td style={frozenStyle("name")} className="bg-white border-b border-gray-100 px-1 relative">
-          {/* 계좌 정보(은행·계좌번호·예금주)가 빠진 거래처 — 이름 뒤 빨간 * (대량이체 엑셀에서 빠짐) */}
-          {item.counterparty_id && item.counterparty && (!item.counterparty.account_number || !item.counterparty.account_holder || !item.counterparty.bank_name || !bankCode(item.counterparty.bank_name)) && (
+          {/* 계좌 정보(은행·계좌번호·예금주)가 빠진 거래처 — 이름 뒤 빨간 * (대량이체 엑셀에서 빠짐)
+              엑셀에 들어가는 상품매입 줄만. 판관비(통신비·법카·세금 등 자동이체)는 계좌가 필요 없음 */}
+          {item.kind === "purchase" && item.counterparty_id && item.counterparty && (!item.counterparty.account_number || !item.counterparty.account_holder || !item.counterparty.bank_name || !bankCode(item.counterparty.bank_name)) && (
             <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-sm font-bold text-red-600"
               title="계좌 정보가 빠졌어요 (은행·계좌번호·예금주) — 대량이체 엑셀에서 빠집니다. [+]로 펼쳐 채우거나 거래처 관리에서">*</span>
           )}
