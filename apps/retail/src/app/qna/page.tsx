@@ -29,7 +29,7 @@ export default function QnaPage() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<Filter>("open");
+  const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<Item | null>(null);
 
@@ -63,7 +63,7 @@ export default function QnaPage() {
 
       <div className={styles.filterBar}>
         <input className={styles.filterInput + " w-64"} placeholder="제목·내용·작성자·상품 검색" value={q} onChange={e => setQ(e.target.value)} />
-        {([["open", `미답변 ${openCount}`], ["all", "전체"]] as [Filter, string][]).map(([k, label]) => (
+        {([["all", "전체"], ["open", `미답변 ${openCount}`]] as [Filter, string][]).map(([k, label]) => (
           <button key={k} type="button" onClick={() => setFilter(k)}
             className={filter === k ? styles.btnSmall + " bg-black text-white hover:bg-black" : styles.btnSmallGhost}>{label}</button>
         ))}
