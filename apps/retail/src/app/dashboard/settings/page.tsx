@@ -6,7 +6,6 @@ import Link from "next/link";
 import { styles } from "@/common/styles";
 import { supabase } from "@/lib/supabase";
 import { bizNumberDigits, formatBizNumber, type PaymentMethod } from "@/lib/orderPortal";
-import ModelsSection from "@/components/ModelsSection";
 import PlatformsSection from "@/components/PlatformsSection";
 import type { TenantFull } from "@/lib/types";
 
@@ -726,8 +725,7 @@ export default function SettingsPage() {
                 )}
               </div>
 
-              {/* 모델 관리 — 구독 아래 */}
-              <ModelsSection tenantId={tenant.id} />
+              {/* 모델 관리는 회계 > 외주용역비 탭으로 옮김 (모델 = 3.3% 프리랜서) */}
             </div>
           </div>
 

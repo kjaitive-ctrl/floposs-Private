@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
 import { styles } from "@/common/styles";
 import type { Variant } from "@/lib/samplesUtils";
-import type { Model } from "@/components/ModelsSection";
+import type { Model } from "@/lib/modelTypes";
 
 // MD기능 [촬영] — 197 기준 1상품:N촬영.
 //   - 상단: 입력 폼 (모델 select / 착용옵션 칩). 날짜·코디·메모는 잘 안 써서 접어 둠.

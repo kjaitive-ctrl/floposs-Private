@@ -151,20 +151,29 @@ export async function deleteBill(month: string): Promise<string | null> {
 export interface Freelancer {
   id: string; name: string; phone: string | null; is_active: boolean;
   national_id_mask: string | null; counterparty_id: string | null; income_code: string;
+  legal_name: string | null;   // 신고용 실명 (마이그 264)
+  height: number | null; weight: number | null; top_size: string | null; bottom_size: string | null;
+  shoe_size: number | null; body_type: string | null;
 }
+export type FreelancerFields = Omit<Freelancer, "id" | "national_id_mask">;
 export async function loadFreelancers(tenantId: string): Promise<{ rows: Freelancer[]; error: string | null }> {
   const { data, error } = await supabase.from("models")
-    .select("id, name, phone, is_active, national_id_mask, counterparty_id, income_code")
+    .select("id, name, phone, is_active, national_id_mask, counterparty_id, income_code, legal_name, height, weight, top_size, bottom_size, shoe_size, body_type")
     .eq("tenant_id", tenantId).order("is_active", { ascending: false }).order("name");
   return { rows: (data ?? []) as Freelancer[], error: error?.message ?? null };
 }
-export async function updateFreelancer(id: string, patch: Partial<Pick<Freelancer, "counterparty_id" | "income_code">>): Promise<string | null> {
+export async function createFreelancer(tenantId: string, fields: FreelancerFields): Promise<{ id: string | null; error: string | null }> {
+  const { data, error } = await supabase.from("models").insert({ ...fields, tenant_id: tenantId }).select("id").single();
+  return { id: (data as { id: string } | null)?.id ?? null, error: error?.message ?? null };
+}
+export async function updateFreelancer(id: string, patch: Partial<FreelancerFields>): Promise<string | null> {
   const { error } = await supabase.from("models").update(patch).eq("id", id);
   return error?.message ?? null;
 }
 export interface OutsourcingRow {
   id: string; pay_date: string; model_id: string; name: string; national_id_mask: string | null; income_code: string;
   gross: number; income_tax: number; local_tax: number; net: number; memo: string | null; counterparty: string | null;
+  legal_name: string | null;   // 신고 성명 (실명, 없으면 모델명 — 마이그 264)
 }
 export async function loadOutsourcingMonth(month: string): Promise<{ rows: OutsourcingRow[]; error: string | null }> {
   const { data, error } = await supabase.rpc("outsourcing_month", { p_month: month });
@@ -181,5 +190,108 @@ export async function saveOutsourcing(id: string | null, fields: { model_id: str
 }
 export async function deleteOutsourcing(id: string): Promise<string | null> {
   const { error } = await supabase.from("outsourcing_payments").delete().eq("id", id);
+  return error?.message ?? null;
+}
+
+// ── 급여 (마이그 266) ──────────────────────────────
+export interface EmployeeInfo {
+  id: string; emp_no: string | null; name: string; department: string | null; job_rank_id: string | null; job_rank: string | null; job_title: string | null;
+  is_executive: boolean; regular_hours: number; hire_date: string | null; leave_date: string | null; is_active: boolean;
+  counterparty_id: string | null; national_id_mask: string | null;
+}
+const INFO_COLS = "id, emp_no, name, department, job_rank_id, rank:job_ranks(name), job_title, is_executive, regular_hours, hire_date, leave_date, is_active, counterparty_id, national_id_mask";
+export async function loadEmployeeInfos(): Promise<EmployeeInfo[]> {
+  const { data } = await supabase.from("employees").select(INFO_COLS).order("is_active", { ascending: false }).order("emp_no").order("name");
+  return ((data ?? []) as (EmployeeInfo & { rank: { name: string } | { name: string }[] | null })[]).map(({ rank, ...e }) => ({
+    ...e, regular_hours: Number(e.regular_hours), job_rank: (Array.isArray(rank) ? rank[0]?.name : rank?.name) ?? null,
+  }));
+}
+export async function updateEmployeeInfo(id: string, patch: Partial<Omit<EmployeeInfo, "id" | "national_id_mask" | "job_rank">>): Promise<string | null> {
+  const { error } = await supabase.from("employees").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
+}
+
+export interface PayItem {
+  id: string; kind: "earning" | "deduction"; code: string | null; name: string; taxable: boolean;
+  nontax_limit: number | null; recurring: boolean; sort_order: number; is_active: boolean;
+}
+export async function loadPayItems(): Promise<PayItem[]> {
+  const { data } = await supabase.from("pay_items").select("id, kind, code, name, taxable, nontax_limit, recurring, sort_order, is_active")
+    .order("kind").order("sort_order");
+  return ((data ?? []) as PayItem[]).map(p => ({ ...p, nontax_limit: p.nontax_limit === null ? null : Number(p.nontax_limit) }));
+}
+export async function savePayItem(id: string | null, fields: Omit<PayItem, "id" | "code" | "is_active">): Promise<string | null> {
+  const { error } = id
+    ? await supabase.from("pay_items").update(fields).eq("id", id)
+    : await supabase.from("pay_items").insert(fields);
+  return error?.message ?? null;
+}
+export async function deactivatePayItem(id: string): Promise<string | null> {
+  const { error } = await supabase.from("pay_items").update({ is_active: false }).eq("id", id);
+  return error?.message ?? null;
+}
+
+export interface PayrollRun { id: string; month: string; pay_date: string; status: "draft" | "confirmed"; confirmed_at: string | null }
+export interface PayrollLine {
+  id: string; run_id: string; employee_id: string; earnings: Record<string, number>; deductions: Record<string, number>;
+  gross: number; nontaxable: number; taxable: number; deduction_total: number; net: number; memo: string | null;
+}
+const LINE_NUM = ["gross", "nontaxable", "taxable", "deduction_total", "net"] as const;
+export async function loadPayroll(month: string): Promise<{ run: PayrollRun | null; lines: PayrollLine[]; error: string | null }> {
+  const { data: run, error } = await supabase.from("payroll_runs").select("id, month, pay_date, status, confirmed_at").eq("month", month).maybeSingle();
+  if (error || !run) return { run: null, lines: [], error: error?.message ?? null };
+  const { data, error: le } = await supabase.from("payroll_lines")
+    .select("id, run_id, employee_id, earnings, deductions, gross, nontaxable, taxable, deduction_total, net, memo").eq("run_id", run.id);
+  const lines = ((data ?? []) as PayrollLine[]).map(l => {
+    const o = { ...l };
+    for (const k of LINE_NUM) o[k] = Number(l[k]);
+    return o;
+  });
+  return { run: run as PayrollRun, lines, error: le?.message ?? null };
+}
+export async function buildPayroll(month: string): Promise<{ count: number; error: string | null }> {
+  const { data, error } = await supabase.rpc("payroll_build", { p_month: month });
+  return { count: Number(data ?? 0), error: error?.message ?? null };
+}
+export async function savePayrollLine(id: string, patch: { earnings: Record<string, number>; deductions: Record<string, number>; memo: string | null }): Promise<string | null> {
+  const { error } = await supabase.from("payroll_lines").update(patch).eq("id", id);
+  return error?.message ?? null;
+}
+export async function deletePayrollLine(id: string): Promise<string | null> {
+  const { error } = await supabase.from("payroll_lines").delete().eq("id", id);
+  return error?.message ?? null;
+}
+export async function setPayrollRun(id: string, patch: Partial<Pick<PayrollRun, "status" | "pay_date">>): Promise<string | null> {
+  const extra = patch.status ? { confirmed_at: patch.status === "confirmed" ? new Date().toISOString() : null } : {};
+  const { error } = await supabase.from("payroll_runs").update({ ...patch, ...extra }).eq("id", id);
+  return error?.message ?? null;
+}
+
+// 퇴직급여 — 1년 지나면 그 1년치를 달마다 (DB). 화면 열 때 빠진 것 채움
+export async function runRetirement(): Promise<string | null> {
+  const { error } = await supabase.rpc("retirement_run");
+  return error?.message ?? null;
+}
+export interface RetirementStatus {
+  employee_id: string; name: string; is_executive: boolean; hire_date: string | null; leave_date: string | null;
+  eligible_from: string | null; accrued: number; months: number;
+}
+export async function loadRetirementStatus(): Promise<RetirementStatus[]> {
+  const { data } = await supabase.rpc("retirement_status");
+  return ((data ?? []) as RetirementStatus[]).map(r => ({ ...r, accrued: Number(r.accrued) }));
+}
+
+// 직급 (직급별 기준보수 — 나중에 입력)
+export interface JobRank { id: string; name: string; base_pay: number | null; sort_order: number; is_active: boolean; memo: string | null }
+export async function loadJobRanks(): Promise<JobRank[]> {
+  const { data } = await supabase.from("job_ranks").select("id, name, base_pay, sort_order, is_active, memo").order("sort_order").order("name");
+  return ((data ?? []) as JobRank[]).map(r => ({ ...r, base_pay: r.base_pay === null ? null : Number(r.base_pay) }));
+}
+export async function saveJobRank(id: string | null, fields: Omit<JobRank, "id" | "is_active">): Promise<string | null> {
+  const { error } = id ? await supabase.from("job_ranks").update(fields).eq("id", id) : await supabase.from("job_ranks").insert(fields);
+  return error?.message ?? null;
+}
+export async function deactivateJobRank(id: string): Promise<string | null> {
+  const { error } = await supabase.from("job_ranks").update({ is_active: false }).eq("id", id);
   return error?.message ?? null;
 }

@@ -5,14 +5,14 @@
 //   전표(지급일): 외주용역비(총액) / 예수금(3.3%) + 미지급금(실지급액, 그 사람 거래처)
 //   → 통장 송금 줄은 "미지급금", 다음 달 원천세 납부 줄은 "예수금"
 // - [신고용 복사]: 그 달 지급분을 홈택스 간이지급명세서·원천세 신고 칸 순서대로 복사 (주민번호 전체 포함)
-// - 사람 정보: 주민번호(DB 암호화) · 돈 받는 거래처(id 연결) · 업종코드(모델 940303)
+// - 모델: 여기서 추가·수정 (= 촬영 모델 목록, 내정보 모델 관리 대신). 모델명·실명(신고용)·주민번호(DB 암호화)·거래처(id)·업종코드(940303)·스펙
 import { useEffect, useState } from "react";
 import { styles } from "@/common/styles";
 import { formatComma, parseDigits } from "@/lib/format";
 import { monthRange, type Counterparty, loadCounterparties, addCounterparty } from "@/lib/accounting";
 import {
   type Freelancer, type OutsourcingRow,
-  loadFreelancers, updateFreelancer, setNationalId, getNationalId,
+  loadFreelancers, updateFreelancer, createFreelancer, setNationalId, getNationalId,
   loadOutsourcingMonth, saveOutsourcing, deleteOutsourcing,
 } from "@/lib/payroll";
 
@@ -21,7 +21,8 @@ interface Props { tenantId: string; anchor: Date; onAnchorChange: (d: Date) => v
 const firstOfMonth = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 
 type PayRow = { pay_date: string; model_id: string; gross: string; memo: string };
-type PersonRow = { national_id: string; counterparty_id: string; income_code: string };
+type PersonRow = { name: string; legal_name: string; national_id: string; counterparty_id: string; income_code: string;
+  height: string; weight: string; top_size: string; bottom_size: string; shoe_size: string; body_type: string; phone: string; is_active: boolean };
 
 export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: Props) {
   const { label, toIso } = monthRange(anchor);
@@ -97,28 +98,50 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
     }
     const ym = `${year}${String(mon).padStart(2, "0")}`;
     const head = ["귀속연월", "지급연월", "지급일", "성명", "주민등록번호", "업종코드", "지급액", "세율", "소득세", "지방소득세", "실지급액"];
-    const lines = rows.map(r => [ym, r.pay_date.slice(0, 7).replace("-", ""), r.pay_date, r.name, full.get(r.model_id) ?? "", r.income_code,
+    const lines = rows.map(r => [ym, r.pay_date.slice(0, 7).replace("-", ""), r.pay_date, r.legal_name ?? r.name, full.get(r.model_id) ?? "", r.income_code,
       r.gross, "3", r.income_tax, r.local_tax, r.net].join("\t"));
     await navigator.clipboard.writeText([head.join("\t"), ...lines].join("\n"));
-    const missing = rows.filter(r => !full.get(r.model_id)).map(r => r.name);
+    const missing = rows.filter(r => !full.get(r.model_id)).map(r => r.legal_name ?? r.name);
     setMsg(missing.length ? { text: `복사했어요 — 주민번호가 없는 사람: ${[...new Set(missing)].join(", ")}`, error: true } : { text: `${rows.length}줄 복사했어요 — 엑셀·홈택스에 붙여넣기` });
   }
 
-  // ── 사람 정보 ──
-  function startPerson(p: Freelancer) { setPersonId(p.id); setPerson({ national_id: "", counterparty_id: p.counterparty_id ?? "", income_code: p.income_code }); }
-  async function newCpFromName(p: Freelancer) {
+  // ── 모델 (프리랜서) — 추가·수정 ──
+  const blankPerson = (): PersonRow => ({ name: "", legal_name: "", national_id: "", counterparty_id: "", income_code: "940303",
+    height: "", weight: "", top_size: "", bottom_size: "", shoe_size: "", body_type: "", phone: "", is_active: true });
+  function startPerson(p: Freelancer | null) {
+    setPersonId(p ? p.id : "new");
+    setPerson(p ? {
+      name: p.name, legal_name: p.legal_name ?? "", national_id: "", counterparty_id: p.counterparty_id ?? "", income_code: p.income_code,
+      height: p.height?.toString() ?? "", weight: p.weight?.toString() ?? "", top_size: p.top_size ?? "", bottom_size: p.bottom_size ?? "",
+      shoe_size: p.shoe_size?.toString() ?? "", body_type: p.body_type ?? "", phone: p.phone ?? "", is_active: p.is_active,
+    } : blankPerson());
+  }
+  async function newCpFromName() {
     if (!person) return;
-    const c = await addCounterparty(tenantId, p.name);
-    if (!c) { setMsg({ text: `"${p.name}" 거래처를 못 만들었어요 — 같은 이름 거래처가 있으면 목록에서 고르세요`, error: true }); return; }
+    const nm = (person.legal_name || person.name).trim();
+    if (!nm) { setMsg({ text: "모델명이나 실명을 먼저 넣어 주세요", error: true }); return; }
+    const c = await addCounterparty(tenantId, nm);
+    if (!c) { setMsg({ text: `"${nm}" 거래처를 못 만들었어요 — 같은 이름 거래처가 있으면 목록에서 고르세요`, error: true }); return; }
     setCps(prev => [...prev, c].sort((a, b) => a.name.localeCompare(b.name)));
     setPerson({ ...person, counterparty_id: c.id });
   }
   async function savePerson() {
     if (!person || !personId) return;
-    let e = await updateFreelancer(personId, { counterparty_id: person.counterparty_id || null, income_code: person.income_code.trim() || "940303" });
-    if (!e && person.national_id.trim()) e = await setNationalId("model", personId, person.national_id);
+    if (!person.name.trim()) { setMsg({ text: "모델명을 넣어 주세요", error: true }); return; }
+    const n = (v: string) => (v.trim() ? Number(v) : null);
+    const fields = {
+      name: person.name.trim(), legal_name: person.legal_name.trim() || null, counterparty_id: person.counterparty_id || null,
+      income_code: person.income_code.trim() || "940303", height: n(person.height), weight: n(person.weight),
+      top_size: person.top_size.trim() || null, bottom_size: person.bottom_size.trim() || null, shoe_size: n(person.shoe_size),
+      body_type: person.body_type.trim() || null, phone: person.phone.trim() || null, is_active: person.is_active,
+    };
+    let id: string | null = personId === "new" ? null : personId;
+    let e: string | null;
+    if (id) e = await updateFreelancer(id, fields);
+    else { const r = await createFreelancer(tenantId, fields); e = r.error; id = r.id; }
+    if (!e && id && person.national_id.trim()) e = await setNationalId("model", id, person.national_id);
     if (e) { setMsg({ text: `저장 실패: ${e}`, error: true }); return; }
-    setMsg({ text: "사람 정보를 저장했어요 — 이 사람 지급 전표도 다시 만들었어요" });
+    setMsg({ text: personId === "new" ? `"${fields.name}" 모델을 추가했어요 (촬영 모델 목록에도 나와요)` : "저장했어요 — 이 사람 지급 전표도 다시 맞췄어요" });
     setPersonId(null); setPerson(null);
     refresh();
   }
@@ -143,7 +166,7 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
         <td className={td} colSpan={3}>
           <select value={edit.model_id} onChange={e => set({ model_id: e.target.value })} className={inp}>
             <option value="">사람 고르기 (모델)</option>
-            {active.map(p => <option key={p.id} value={p.id}>{p.name}{p.national_id_mask ? "" : " (주민번호 없음)"}</option>)}
+            {active.map(p => <option key={p.id} value={p.id}>{p.name}{p.legal_name && p.legal_name !== p.name ? ` (${p.legal_name})` : ""}{p.national_id_mask ? "" : " · 주민번호 없음"}</option>)}
           </select>
         </td>
         <td className={td}><input autoFocus value={edit.gross ? formatComma(edit.gross) : ""} onChange={e => set({ gross: parseDigits(e.target.value) })} placeholder="총액 (세전)" className={inp + " text-right tabular-nums"} /></td>
@@ -206,7 +229,7 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
             ) : rows.map(r => editId === r.id ? editRow(r.id) : (
               <tr key={r.id} className="hover:bg-gray-50/60">
                 <td className={td + " tabular-nums"}>{r.pay_date}</td>
-                <td className={td + " font-medium"}>{r.name}</td>
+                <td className={td + " font-medium"}>{r.legal_name ?? r.name}{r.legal_name && r.legal_name !== r.name && <span className="ml-1 text-[11px] text-gray-500 font-normal">{r.name}</span>}</td>
                 <td className={td + " font-mono text-[12px]"}>{r.national_id_mask ?? <span className="text-red-600 font-sans">없음</span>}</td>
                 <td className={td + " tabular-nums"}>{r.income_code}</td>
                 <td className={tdNum}>{formatComma(r.gross)}</td>
@@ -263,46 +286,83 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
         </div>
       )}
 
-      {/* 사람 정보 (모델) */}
+      {/* 모델 (프리랜서) — 추가·수정은 여기서 */}
       <div className={styles.cardSm + " text-[13px]"}>
-        <div className="font-semibold mb-1">사람 정보 (모델 정보와 같은 사람)</div>
-        <div className="text-[12px] text-gray-500 mb-2">새 사람은 설정 → 모델 관리에서 추가해요. 주민번호는 암호화해서 저장하고 화면엔 뒷자리를 가려요. 거래처는 통장 송금 줄과 전표에 붙는 그 사람 이름.</div>
-        <table className="border-collapse w-full max-w-[900px]">
-          <thead><tr className="text-[12px] text-gray-500 border-b border-gray-200">
-            <th className="text-left pr-4 py-1 font-normal">이름</th><th className="text-left pr-4 py-1 font-normal">주민번호</th>
-            <th className="text-left pr-4 py-1 font-normal">거래처</th><th className="text-left pr-4 py-1 font-normal">업종코드</th><th></th>
+        <div className="flex items-center gap-2 mb-1">
+          <div className="font-semibold">모델</div>
+          <button type="button" onClick={() => startPerson(null)} disabled={personId !== null} className={btn + " ml-auto font-medium disabled:opacity-40"}>+ 모델 추가</button>
+        </div>
+        <div className="text-[12px] text-gray-500 mb-2">여기서 추가하면 촬영 모델 목록에도 나와요. 실명 = 원천세 신고 성명 (비우면 모델명). 주민번호는 암호화해서 저장하고 뒷자리를 가려요. 거래처 = 송금 줄·전표에 붙는 사람. 활성 끄면 촬영·지급 목록에서 숨김.</div>
+        <div className="overflow-x-auto">
+        <table className="border-collapse w-full min-w-[1300px]">
+          <thead><tr className="text-[12px] text-gray-500 border-b border-gray-200 whitespace-nowrap">
+            {["모델명", "실명", "주민번호", "거래처", "업종코드", "키", "몸무게", "상의", "하의", "신발", "체형", "전화", "활성", ""].map((h, i) => (
+              <th key={i} className="text-left pr-2 py-1 font-normal">{h}</th>
+            ))}
           </tr></thead>
           <tbody>
-            {people.length === 0 ? <tr><td colSpan={5} className="py-3 text-gray-400">모델이 없어요</td></tr> : people.map(p => personId === p.id && person ? (
-              <tr key={p.id} className="bg-yellow-50/70">
-                <td className="pr-4 py-1 font-medium">{p.name}</td>
-                <td className="pr-4 py-1"><input value={person.national_id} onChange={e => setPerson({ ...person, national_id: e.target.value })} placeholder={p.national_id_mask ?? "주민번호 13자리"} className={inp} /></td>
-                <td className="pr-4 py-1">
-                  <div className="flex gap-1">
-                    <select value={person.counterparty_id} onChange={e => setPerson({ ...person, counterparty_id: e.target.value })} className={inp}>
-                      <option value="">없음</option>
-                      {cps.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                    <button type="button" onClick={() => newCpFromName(p)} className={btn + " whitespace-nowrap"} title="이 사람 이름으로 거래처를 새로 만들어 연결">+ 새로</button>
-                  </div>
-                </td>
-                <td className="pr-4 py-1"><input value={person.income_code} onChange={e => setPerson({ ...person, income_code: e.target.value.replace(/\D/g, "") })} className={inp + " w-24 tabular-nums"} /></td>
-                <td className="py-1 text-right whitespace-nowrap">
-                  <button type="button" onClick={savePerson} className="h-7 px-3 rounded bg-black text-white text-[12px] font-medium">저장</button>
-                  <button type="button" onClick={() => { setPersonId(null); setPerson(null); }} className="ml-1 h-7 px-2 rounded text-[12px] text-gray-500 hover:text-black">취소</button>
-                </td>
-              </tr>
-            ) : (
-              <tr key={p.id} className={"border-b border-gray-100" + (p.is_active ? "" : " text-gray-400")}>
-                <td className="pr-4 py-1 font-medium">{p.name}{p.is_active ? "" : " (비활성)"}</td>
-                <td className="pr-4 py-1 font-mono text-[12px]">{p.national_id_mask ?? <span className="text-gray-400 font-sans">없음</span>}</td>
-                <td className="pr-4 py-1">{cpName(p.counterparty_id) ?? <span className="text-gray-400">없음</span>}</td>
-                <td className="pr-4 py-1 tabular-nums">{p.income_code}</td>
-                <td className="py-1 text-right"><button type="button" onClick={() => startPerson(p)} disabled={personId !== null} className={btn + " disabled:opacity-40"}>수정</button></td>
-              </tr>
-            ))}
+            {[...(personId === "new" ? [null] : []), ...people].map(p => {
+              if (person && (p ? personId === p.id : personId === "new")) {
+                const set = (q: Partial<PersonRow>) => setPerson({ ...person, ...q });
+                const box = (k: keyof PersonRow, w: string, ph = "", digits = false) => (
+                  <td className="pr-2 py-1"><input value={person[k] as string} placeholder={ph}
+                    onChange={e => set({ [k]: digits ? e.target.value.replace(/\D/g, "") : e.target.value } as Partial<PersonRow>)} className={inp + " " + w} /></td>
+                );
+                return (
+                  <tr key={p?.id ?? "new"} className="bg-yellow-50/70">
+                    {box("name", "w-24", "모델명")}
+                    {box("legal_name", "w-24", "실명")}
+                    {box("national_id", "w-36", p?.national_id_mask ?? "주민번호 13자리")}
+                    <td className="pr-2 py-1">
+                      <div className="flex gap-1">
+                        <select value={person.counterparty_id} onChange={e => set({ counterparty_id: e.target.value })} className={inp + " w-32"}>
+                          <option value="">없음</option>
+                          {cps.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                        <button type="button" onClick={newCpFromName} className={btn + " whitespace-nowrap"} title="실명(없으면 모델명)으로 거래처를 새로 만들어 연결">+ 새로</button>
+                      </div>
+                    </td>
+                    {box("income_code", "w-20 tabular-nums", "", true)}
+                    {box("height", "w-14 text-right", "cm", true)}
+                    {box("weight", "w-14 text-right", "kg", true)}
+                    {box("top_size", "w-14")}
+                    {box("bottom_size", "w-14")}
+                    {box("shoe_size", "w-16 text-right", "mm", true)}
+                    {box("body_type", "w-20")}
+                    {box("phone", "w-32", "010-")}
+                    <td className="pr-2 py-1"><input type="checkbox" checked={person.is_active} onChange={e => set({ is_active: e.target.checked })} /></td>
+                    <td className="py-1 text-right whitespace-nowrap">
+                      <button type="button" onClick={savePerson} className="h-7 px-3 rounded bg-black text-white text-[12px] font-medium">저장</button>
+                      <button type="button" onClick={() => { setPersonId(null); setPerson(null); }} className="ml-1 h-7 px-2 rounded text-[12px] text-gray-500 hover:text-black">취소</button>
+                    </td>
+                  </tr>
+                );
+              }
+              if (!p) return null;
+              const c = "pr-2 py-1";
+              return (
+                <tr key={p.id} className={"border-b border-gray-100" + (p.is_active ? "" : " text-gray-400")}>
+                  <td className={c + " font-medium"}>{p.name}</td>
+                  <td className={c}>{p.legal_name ?? <span className="text-gray-400">—</span>}</td>
+                  <td className={c + " font-mono text-[12px]"}>{p.national_id_mask ?? <span className="text-gray-400 font-sans">없음</span>}</td>
+                  <td className={c}>{cpName(p.counterparty_id) ?? <span className="text-gray-400">없음</span>}</td>
+                  <td className={c + " tabular-nums"}>{p.income_code}</td>
+                  <td className={c + " tabular-nums"}>{p.height ?? ""}</td>
+                  <td className={c + " tabular-nums"}>{p.weight ?? ""}</td>
+                  <td className={c}>{p.top_size ?? ""}</td>
+                  <td className={c}>{p.bottom_size ?? ""}</td>
+                  <td className={c + " tabular-nums"}>{p.shoe_size ?? ""}</td>
+                  <td className={c}>{p.body_type ?? ""}</td>
+                  <td className={c + " tabular-nums"}>{p.phone ?? ""}</td>
+                  <td className={c}>{p.is_active ? "" : "숨김"}</td>
+                  <td className="py-1 text-right"><button type="button" onClick={() => startPerson(p)} disabled={personId !== null} className={btn + " disabled:opacity-40"}>수정</button></td>
+                </tr>
+              );
+            })}
+            {people.length === 0 && personId !== "new" && <tr><td colSpan={14} className="py-3 text-gray-400">모델이 없어요 — [+ 모델 추가]</td></tr>}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );

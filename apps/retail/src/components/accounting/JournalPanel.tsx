@@ -25,6 +25,17 @@ interface DraftLine {
   credit: string;
 }
 
+// 전표 출처 — 자동으로 생긴 전표는 그 탭에서 관리 (여기서 못 지움)
+function sourceLabel(e: JournalEntry): string {
+  if (e.source_cash_entry_id) return "자동";
+  if (e.source_asset_id) return "감가상각";
+  if (e.source_insurance_bill_id) return "4대보험";
+  if (e.source_outsourcing_id) return "외주용역";
+  if (e.source_payroll_run_id) return "급여";
+  if (e.source_retirement_line_id) return "퇴직급여";
+  return "수동";
+}
+
 function blankLine(): DraftLine {
   return { account_id: "", account_name: "", counterparty_id: "", counterparty_name: "", debit: "", credit: "" };
 }
@@ -141,12 +152,12 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
                         ))}
                       </td>
                       <td className={styles.tdCenter}>
-                        <span className={styles.badge + " " + (e.source_cash_entry_id || e.source_asset_id || e.source_insurance_bill_id || e.source_outsourcing_id ? styles.badgeRegistered : styles.badgeSample)}>
-                          {e.source_cash_entry_id ? "자동" : e.source_asset_id ? "감가상각" : e.source_insurance_bill_id ? "4대보험" : e.source_outsourcing_id ? "외주용역" : "수동"}
+                        <span className={styles.badge + " " + (sourceLabel(e) !== "수동" ? styles.badgeRegistered : styles.badgeSample)}>
+                          {sourceLabel(e)}
                         </span>
                       </td>
                       <td className={styles.tdCenter}>
-                        {!e.source_cash_entry_id && !e.source_asset_id && !e.source_insurance_bill_id && !e.source_outsourcing_id && (
+                        {sourceLabel(e) === "수동" && (
                           <button type="button" onClick={() => handleDelete(e)} className="text-gray-400 hover:text-red-600">삭제</button>
                         )}
                       </td>

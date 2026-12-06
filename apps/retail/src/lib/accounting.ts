@@ -28,7 +28,8 @@ export interface Account {
   is_system: boolean;
   // 코드가 찾는 계정 — 이름이 아니라 이 키로 엮음 (재고자산 256, 감가상각비·누계액 262)
   system_key?: "cash" | "vat_input" | "vat_output" | "inventory" | "depreciation_expense" | "accumulated_depreciation"
-    | "withholding" | "accrued_payable" | "taxes_dues" | "welfare" | "outsourcing_expense" | "salaries" | null;   // 263
+    | "withholding" | "accrued_payable" | "taxes_dues" | "welfare" | "outsourcing_expense" | "salaries"   // 263
+    | "retirement_expense" | "retirement_liability" | null;   // 266
   depreciable?: boolean;   // 감가상각 대상 자산 계정 (비품·차량운반구 등, 마이그 262)
 }
 
@@ -485,12 +486,14 @@ export interface JournalEntry {
   source_asset_id?: string | null;   // 감가상각 전표 (마이그 259) — 자산 쪽에서 관리
   source_insurance_bill_id?: string | null;   // 4대보험 고지 전표 (마이그 263) — 4대보험 탭에서 관리
   source_outsourcing_id?: string | null;      // 외주용역비 전표 (마이그 263) — 외주용역비 탭에서 관리
+  source_payroll_run_id?: string | null;      // 급여 전표 (마이그 266) — 급여 탭 확정
+  source_retirement_line_id?: string | null;  // 퇴직급여 전표 (마이그 266) — 자동
   lines: JournalLine[];
 }
 
 export async function loadJournalEntries(tenantId: string, fromIso: string, toIso: string): Promise<JournalEntry[]> {
   const { data, error } = await supabase.from("journal_entries")
-    .select(`id, entry_no, entry_date, memo, is_finalized, source_cash_entry_id, source_asset_id, source_insurance_bill_id, source_outsourcing_id,
+    .select(`id, entry_no, entry_date, memo, is_finalized, source_cash_entry_id, source_asset_id, source_insurance_bill_id, source_outsourcing_id, source_payroll_run_id, source_retirement_line_id,
       lines:journal_lines(id, account_id, counterparty_id, debit_amount, credit_amount, sort_order,
         account:accounts(code, name, gubun), counterparty:counterparties(id, name))`)
     .eq("tenant_id", tenantId).gte("entry_date", fromIso).lte("entry_date", toIso)
@@ -530,7 +533,8 @@ export async function createManualJournalEntry(
 // 자동생성 전표(source_cash_entry_id 있음)는 이 경로로 못 지움 — 그건 입출금 셀 쪽에서 관리.
 export async function deleteManualJournalEntry(id: string): Promise<{ error: string | null }> {
   const { error } = await supabase.from("journal_entries").delete().eq("id", id).is("source_cash_entry_id", null).is("source_asset_id", null)
-    .is("source_insurance_bill_id", null).is("source_outsourcing_id", null);
+    .is("source_insurance_bill_id", null).is("source_outsourcing_id", null)
+    .is("source_payroll_run_id", null).is("source_retirement_line_id", null);
   if (error) { console.error("deleteManualJournalEntry:", error); return { error: error.message }; }
   return { error: null };
 }

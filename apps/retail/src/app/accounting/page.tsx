@@ -11,6 +11,7 @@ import VatPanel from "@/components/accounting/VatPanel";
 import DepreciationPanel from "@/components/accounting/DepreciationPanel";
 import OutsourcingPanel from "@/components/accounting/OutsourcingPanel";
 import InsurancePanel from "@/components/accounting/InsurancePanel";
+import PayrollPanel from "@/components/accounting/PayrollPanel";
 
 const TABS = [
   { key: "matrix", label: "입출금" },
@@ -20,6 +21,7 @@ const TABS = [
   { key: "depreciation", label: "감가상각" },
   { key: "outsourcing", label: "외주용역비" },
   { key: "insurance", label: "4대보험·세금" },
+  { key: "payroll", label: "급여" },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 
@@ -53,6 +55,7 @@ export default function AccountingPage() {
           {tab === "depreciation" && <DepreciationPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
           {tab === "outsourcing" && <OutsourcingPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
           {tab === "insurance" && <InsurancePanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
+          {tab === "payroll" && <PayrollPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
         </>
       )}
     </main>

@@ -24,7 +24,9 @@ const SYSTEM_NOTE: Record<string, string> = {
   taxes_dues: "4대보험 회사분 중 국민연금 (자동)",
   welfare: "4대보험 회사분 중 건강·장기요양·고용·산재 (자동)",
   outsourcing_expense: "3.3% 프리랜서 지급 총액 (자동, 외주용역비 탭)",
-  salaries: "급여 (다음 단계 급여 전표)",
+  salaries: "급여 — 급여 탭 확정 시 말일 전표 (자동)",
+  retirement_expense: "퇴직급여 — 근속 1년 지나면 달마다 (자동, 급여 탭)",
+  retirement_liability: "퇴직급여충당부채 — 퇴직급여 쌓인 것 (자동)",
 };
 
 const GUBUN_ORDER: Gubun[] = ["유동자산", "비유동자산", "유동부채", "비유동부채", "자본", "매출", "매출원가", "판관비", "영업외손익"];
