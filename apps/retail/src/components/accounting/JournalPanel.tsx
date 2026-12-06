@@ -141,12 +141,12 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
                         ))}
                       </td>
                       <td className={styles.tdCenter}>
-                        <span className={styles.badge + " " + (e.source_cash_entry_id || e.source_asset_id ? styles.badgeRegistered : styles.badgeSample)}>
-                          {e.source_cash_entry_id ? "자동" : e.source_asset_id ? "감가상각" : "수동"}
+                        <span className={styles.badge + " " + (e.source_cash_entry_id || e.source_asset_id || e.source_insurance_bill_id || e.source_outsourcing_id ? styles.badgeRegistered : styles.badgeSample)}>
+                          {e.source_cash_entry_id ? "자동" : e.source_asset_id ? "감가상각" : e.source_insurance_bill_id ? "4대보험" : e.source_outsourcing_id ? "외주용역" : "수동"}
                         </span>
                       </td>
                       <td className={styles.tdCenter}>
-                        {!e.source_cash_entry_id && !e.source_asset_id && (
+                        {!e.source_cash_entry_id && !e.source_asset_id && !e.source_insurance_bill_id && !e.source_outsourcing_id && (
                           <button type="button" onClick={() => handleDelete(e)} className="text-gray-400 hover:text-red-600">삭제</button>
                         )}
                       </td>

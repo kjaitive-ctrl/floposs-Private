@@ -19,6 +19,12 @@ const SYSTEM_NOTE: Record<string, string> = {
   inventory: "상품매입 줄의 계정 (자동)",
   depreciation_expense: "매월 말일 감가상각 전표의 비용 (자동, 감가상각 탭)",
   accumulated_depreciation: "매월 말일 감가상각 전표의 누계 (자동, 감가상각 탭)",
+  withholding: "4대보험 본인분·소득세·지방세·3.3% 떼어 둔 돈 (자동). 세금 납부 출금 줄은 이 계정으로",
+  accrued_payable: "줄 돈 — 4대보험 고지액·외주 실지급액 (자동). 4대보험·외주 송금 출금 줄은 이 계정으로",
+  taxes_dues: "4대보험 회사분 중 국민연금 (자동)",
+  welfare: "4대보험 회사분 중 건강·장기요양·고용·산재 (자동)",
+  outsourcing_expense: "3.3% 프리랜서 지급 총액 (자동, 외주용역비 탭)",
+  salaries: "급여 (다음 단계 급여 전표)",
 };
 
 const GUBUN_ORDER: Gubun[] = ["유동자산", "비유동자산", "유동부채", "비유동부채", "자본", "매출", "매출원가", "판관비", "영업외손익"];
