@@ -57,6 +57,8 @@ export async function loadOrderProducts(tenantId: string): Promise<OrderProduct[
 export interface OrderItem {
   id: string;
   product_id: string | null;
+  // 마이그 269 — SKU(product_variants.id). 주문·재고·출고·판매량의 기준. variant_label 은 표시용 스냅샷.
+  variant_id?: string | null;
   product_name: string | null;
   wholesale_name: string | null;
   variant_label: string | null;

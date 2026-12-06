@@ -19,7 +19,9 @@ export interface StockGroup {
   claimable: number;      // 출고됐고 아직 반품·교환 접수 안 된 수량
 }
 
+// SKU 가 있으면 SKU 로 묶음 (마이그 269). SKU 없는 옛 줄만 상품 + 옵션 글자로.
 function groupKey(item: OrderItem) {
+  if (item.variant_id) return `v:${item.variant_id}`;
   const base = item.product_id ? `p:${item.product_id}` : `n:${(item.product_name || item.wholesale_name || "").trim()}`;
   return `${base}|${(item.variant_label ?? "").trim()}`;
 }

@@ -288,8 +288,8 @@ function sizeMatches(v: ZigzagVariant, size: string, useLabel: boolean) {
   return x === s;
 }
 
-// 옵션 하나로 정해지면 그 옵션 라벨, 아니면 null
-export function findVariantLabel(product: ZigzagProduct, option: string): string | null {
+// 옵션 하나(SKU 하나)로 정해지면 그 SKU, 아니면 null — 주문 줄에는 SKU id 로 저장 (마이그 269)
+export function findVariant(product: ZigzagProduct, option: string): ZigzagVariant | null {
   if (product.variants.length === 0) return null;
   const { color, size } = parseZigzagOption(option);
   const hasSize = product.variants.some(v => v.size);
@@ -297,9 +297,8 @@ export function findVariantLabel(product: ZigzagProduct, option: string): string
     const hits = product.variants.filter(v =>
       colorMatches(useLabel ? (v.consumer_label_color ?? v.color) : v.color, color)
       && (!hasSize || sizeMatches(v, size, useLabel)));
-    const labels = Array.from(new Set(hits.map(variantLabel).filter(Boolean)));
-    if (labels.length === 1) return labels[0];
-    if (labels.length > 1) return null; // 여러 개면 애매 — 비워 둠
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null; // 여러 개면 애매 — 비워 둠
   }
   return null;
 }
@@ -322,15 +321,16 @@ export function planLines(groups: ZigzagGroup[]): PlannedLine[] {
   const lines: PlannedLine[] = [];
   for (const g of groups) {
     const p = g.product;
-    const byOption = new Map<string, { rows: ZigzagRow[]; label: string | null }>();
+    const byOption = new Map<string, { rows: ZigzagRow[]; variant: ZigzagVariant | null }>();
     for (const r of g.rows) {
-      const label = p ? findVariantLabel(p, r.option) : null;
-      const key = label ? `v:${label}` : `raw:${shortOption(r.option)}`;
-      const cur = byOption.get(key) ?? { rows: [], label };
+      const variant = p ? findVariant(p, r.option) : null;
+      const key = variant ? `v:${variant.id}` : `raw:${shortOption(r.option)}`;
+      const cur = byOption.get(key) ?? { rows: [], variant };
       cur.rows.push(r);
       byOption.set(key, cur);
     }
-    for (const { rows, label } of byOption.values()) {
+    for (const { rows, variant } of byOption.values()) {
+      const label = variant ? variantLabel(variant) || null : null;
       const raw = shortOption(rows[0].option);
       const quantity = rows.reduce((a, r) => a + r.qty, 0);
       const source = rows.map(r => ({
@@ -343,8 +343,9 @@ export function planLines(groups: ZigzagGroup[]): PlannedLine[] {
         supplier_name: (p.wholesale_supplier || "").trim() || null,
         unit_price: p.effective_price || 0,
         // 옵션을 못 찾으면 비워 두고 원래 옵션은 메모에
+        variant_id: variant?.id ?? null,
         variant_label: label,
-        memo: label ? null : `지그재그 옵션: ${raw}`,
+        memo: variant ? null : `지그재그 옵션: ${raw}`,
       } : {
         product_id: null,
         product_name: g.name,
@@ -356,7 +357,7 @@ export function planLines(groups: ZigzagGroup[]): PlannedLine[] {
       };
       lines.push({
         group: g,
-        optionMatched: !p || !!label || p.variants.length === 0,
+        optionMatched: !p || !!variant || p.variants.length === 0,
         fields: {
           ...fields,
           quantity,

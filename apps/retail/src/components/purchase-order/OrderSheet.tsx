@@ -28,6 +28,7 @@ import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
 const EMPTY_DRAFT = {
   product_id: null as string | null,
+  variant_id: null as string | null,   // SKU (마이그 269)
   product_name: "",
   wholesale_name: "",
   supplier_name: "",
@@ -133,6 +134,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       wholesale_name: product.wholesale_name || "",
       supplier_name: product.wholesale_supplier || "",
       unit_price: product.effective_price || 0,
+      variant_id: null,
       variant_label: "",
     };
     // 지그재그에서 온 줄 — 옵션 칸이 비워지니 원래 옵션은 메모로 남기고,
@@ -189,6 +191,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     try {
       const { item, error } = await addOrderItem(tenantId, {
         product_id: draft.product_id,
+        variant_id: draft.variant_id,
         product_name: name || null,
         wholesale_name: wholesaleName || null,
         supplier_name: draft.supplier_name.trim() || null,
@@ -456,18 +459,19 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const name = draft.product_name.trim();
     if (!draft.product_id && !name) return null;
     const byOption = new Map<string, number>();
+    let selected: number | null = draft.variant_id ? 0 : null;
     for (const item of stockItems) {
       const same = draft.product_id ? item.product_id === draft.product_id : (item.product_name ?? "").trim() === name;
       if (!same) continue;
       const key = item.variant_label || "옵션 없음";
       byOption.set(key, (byOption.get(key) ?? 0) + stockOf(item));
+      if (draft.variant_id && item.variant_id === draft.variant_id) selected = (selected ?? 0) + stockOf(item);
     }
     if (byOption.size === 0) return null;
     const total = Array.from(byOption.values()).reduce((a, b) => a + b, 0);
     const detail = Array.from(byOption.entries()).map(([k, v]) => `${k} ${v}`).join(", ");
-    const selected = draft.variant_label ? byOption.get(draft.variant_label) ?? 0 : null;
     return { total, detail, selected };
-  }, [draft.product_id, draft.product_name, draft.variant_label, stockItems]);
+  }, [draft.product_id, draft.product_name, draft.variant_id, stockItems]);
 
   // 거래처별로 묶기 — 편집 중 매 글자마다 재편성되면 안 되니(입력 중 그룹이
   // 계속 바뀌면 포커스가 튐) supplier_name 은 blur 시에만 로컬 state 갱신.
@@ -523,7 +527,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   // 직접 입력한 옵션은 나눌 수 없어 사입옵션 칸에 그대로 표시.
   function toImageRow(item: OrderItem): OrderImageRow {
     const label = item.variant_label ?? "";
-    const variant = products.find(p => p.id === item.product_id)?.variants.find(v => variantLabel(v) === label);
+    const variants = products.find(p => p.id === item.product_id)?.variants ?? [];
+    const variant = item.variant_id ? variants.find(v => v.id === item.variant_id) : variants.find(v => variantLabel(v) === label);
     return {
       name: item.wholesale_name || item.product_name || "",
       option: variant ? [variant.color, variant.option3].filter(Boolean).join(" / ") : label,
@@ -561,9 +566,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   }
 
   function renderDraftRow() {
-    const options = Array.from(new Set(
-      (products.find(p => p.id === draft.product_id)?.variants ?? []).map(variantLabel).filter(Boolean)
-    ));
+    // 옵션 = 그 상품의 SKU 목록 (값은 SKU id, 글자는 표시용)
+    const options = (products.find(p => p.id === draft.product_id)?.variants ?? [])
+      .map(v => ({ id: v.id, label: variantLabel(v) })).filter(o => o.label);
     return (
       <tr className="bg-gray-50 border-b border-gray-300">
         <td className={ws.td + " text-center"}>
@@ -611,12 +616,15 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className={ws.td}>
           {options.length > 0 ? (
-            <select id="po-draft-option" value={draft.variant_label}
-              onChange={e => setDraft(d => ({ ...d, variant_label: e.target.value }))}
+            <select id="po-draft-option" value={draft.variant_id ?? ""}
+              onChange={e => {
+                const picked = options.find(o => o.id === e.target.value);
+                setDraft(d => ({ ...d, variant_id: picked?.id ?? null, variant_label: picked?.label ?? "" }));
+              }}
               onKeyDown={handleDraftSelectEnter}
               className={ws.input}>
               <option value="">선택</option>
-              {options.map(o => <option key={o} value={o}>{o}</option>)}
+              {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           ) : (
             <input id="po-draft-option" value={draft.variant_label} placeholder="옵션"
@@ -648,7 +656,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   function renderRow(item: OrderItem, _index?: number, section?: OrderItem[]) {
     const product = products.find(p => p.id === item.product_id);
     const variants = product?.variants ?? [];
-    const options = Array.from(new Set(variants.map(variantLabel).filter(Boolean)));
+    const options = variants.map(v => ({ id: v.id, label: variantLabel(v) })).filter(o => o.label);
+    // SKU 연결이 안 된 옛 줄(옵션 글자만 있음) — 글자를 회색으로 보여주고 SKU 를 고르게 함
+    const unlinkedLabel = !item.variant_id && item.variant_label ? item.variant_label : null;
     const subtotal = (item.unit_price || 0) * (item.quantity || 0);
     const createdDate = kstDate(item.created_at);
     const isHold = !!item.held_at && !item.held_reason;
@@ -744,11 +754,17 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className={ws.td}>
           {options.length > 0 ? (
-            <select id={`po-${item.id}-option`} value={item.variant_label ?? ""}
-              onChange={e => { const v = e.target.value; patchLocal(item.id, { variant_label: v }); updateOrderItem(item.id, { variant_label: v || null }); }}
-              className={ws.input}>
+            <select id={`po-${item.id}-option`} value={item.variant_id ?? (unlinkedLabel ? "__unlinked" : "")}
+              title={unlinkedLabel ? `SKU 연결 안 됨 — 옵션을 다시 골라 주세요 (적힌 글자: ${unlinkedLabel})` : undefined}
+              onChange={e => {
+                const picked = options.find(o => o.id === e.target.value);
+                const patch = { variant_id: picked?.id ?? null, variant_label: picked?.label ?? null };
+                saveStatus(item, patch);
+              }}
+              className={ws.input + (unlinkedLabel ? " text-orange-700" : "")}>
               <option value="">선택</option>
-              {options.map(o => <option key={o} value={o}>{o}</option>)}
+              {unlinkedLabel && <option value="__unlinked" disabled>{unlinkedLabel} (연결 안 됨)</option>}
+              {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           ) : (
             <input id={`po-${item.id}-option`} defaultValue={item.variant_label ?? ""} placeholder="옵션"
