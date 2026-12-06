@@ -27,6 +27,11 @@ interface StatusRow {
   cafe24_display: boolean;
 }
 
+// 판매 수량 (마이그 268 뷰 — 계산은 DB). 출고 − 반품·교환 수거, 샘플요청·협찬 제외
+interface Sales { sold_7d: number; sold_30d: number; sold_total: number; last_sold_at: string | null }
+type SortKey = "products" | "sold_asc" | "sold_desc";
+const SORT_LABEL: Record<SortKey, string> = { products: "상품 많은 순", sold_asc: "판매 적은 순", sold_desc: "판매 많은 순" };
+
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
   return iso.slice(0, 10);
@@ -44,6 +49,11 @@ export default function ProductStatusPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   // 진단용 — 전체 등록상품 중 거래처 미연결 개수 (거래처가 안 뜰 때 원인 구분용)
   const [unlinkedCount, setUnlinkedCount] = useState<number | null>(null);
+  const [supplierSales, setSupplierSales] = useState<Record<string, Sales>>({}); // retail_supplier_id →
+  const [productSales, setProductSales] = useState<Record<string, Sales>>({});   // product_id →
+  const [noLocSold, setNoLocSold] = useState(0);   // 호수 연결 안 된 거래처 판매 합 (연결 필요 표시)
+  const [salesReady, setSalesReady] = useState(false);
+  const [sortKey, setSortKey] = useState<SortKey>("sold_asc");
 
   useEffect(() => {
     if (!tenant?.id) return;
@@ -51,7 +61,8 @@ export default function ProductStatusPage() {
     (async () => {
       setLoading(true);
       setLoadError(null);
-      const [supplierList, productRes, tenantRes, totalRes] = await Promise.all([
+      const salesCols = "sold_7d, sold_30d, sold_total, last_sold_at";
+      const [supplierList, productRes, tenantRes, totalRes, sSalesRes, pSalesRes] = await Promise.all([
         loadMySuppliers(tenant.id),
         supabase.from("products")
           .select("id, consumer_name, wholesale_name, retail_supplier_id, registered_at, launch_date, sold_out, season, season_status, cafe24_product_no, cafe24_display")
@@ -63,6 +74,8 @@ export default function ProductStatusPage() {
         supabase.from("tenants").select("cafe24_mall_id").eq("id", tenant.id).single(),
         supabase.from("products").select("id", { count: "exact", head: true })
           .eq("tenant_id", tenant.id).eq("is_active", true).in("status", PRODUCT_STATUSES),
+        supabase.from("supplier_sales").select(`retail_supplier_id, ${salesCols}`).eq("tenant_id", tenant.id),
+        supabase.from("product_sales").select(`product_id, ${salesCols}`).eq("tenant_id", tenant.id),
       ]);
       if (cancelled) return;
       if (productRes.error) {
@@ -72,6 +85,17 @@ export default function ProductStatusPage() {
       setSuppliers(supplierList);
       setRows((productRes.data ?? []) as StatusRow[]);
       setUnlinkedCount((totalRes.count ?? 0) - (productRes.data?.length ?? 0));
+      // 판매 뷰가 아직 없으면(마이그 268 전) 판매 칸만 숨김
+      if (!sSalesRes.error && !pSalesRes.error) {
+        const sm: Record<string, Sales> = {};
+        let noLoc = 0;
+        for (const r of (sSalesRes.data ?? []) as (Sales & { retail_supplier_id: string | null })[]) {
+          if (r.retail_supplier_id) sm[r.retail_supplier_id] = r; else noLoc += r.sold_total;
+        }
+        const pm: Record<string, Sales> = {};
+        for (const r of (pSalesRes.data ?? []) as (Sales & { product_id: string })[]) pm[r.product_id] = r;
+        setSupplierSales(sm); setProductSales(pm); setNoLocSold(noLoc); setSalesReady(true);
+      }
       setCafe24Connected(!!(tenantRes.data as { cafe24_mall_id?: string | null } | null)?.cafe24_mall_id);
       setLoading(false);
     })();
@@ -89,12 +113,16 @@ export default function ProductStatusPage() {
     return map;
   }, [rows]);
 
-  const suppliersWithProducts = useMemo(
-    () => suppliers
-      .filter(s => (grouped.get(s.id)?.length ?? 0) > 0)
-      .sort((a, b) => (grouped.get(b.id)?.length ?? 0) - (grouped.get(a.id)?.length ?? 0)),
-    [suppliers, grouped],
-  );
+  // 상품이 연결됐거나 판매 기록이 있는 거래처 (우리 상품에 없어도 호수로 팔린 곳은 보임)
+  const suppliersWithProducts = useMemo(() => {
+    const cnt = (id: string) => grouped.get(id)?.length ?? 0;
+    const sold = (id: string) => supplierSales[id]?.sold_total ?? 0;
+    return suppliers
+      .filter(s => cnt(s.id) > 0 || supplierSales[s.id])
+      .sort((a, b) => sortKey === "products" ? cnt(b.id) - cnt(a.id)
+        : sortKey === "sold_desc" ? sold(b.id) - sold(a.id) || cnt(b.id) - cnt(a.id)
+        : sold(a.id) - sold(b.id) || cnt(b.id) - cnt(a.id));
+  }, [suppliers, grouped, supplierSales, sortKey]);
 
   function toggleExpand(id: string) {
     setExpanded(prev => {
@@ -192,15 +220,30 @@ export default function ProductStatusPage() {
     <main className={styles.main}>
       <div className="flex items-center justify-between mb-4">
         <h1 className={styles.headerTitle}>상품현황</h1>
-        <span className="text-xs text-gray-400">
-          거래처 {suppliersWithProducts.length}곳 · 상품 {rows.length}개
-        </span>
+        <div className="flex items-center gap-2">
+          {salesReady && (
+            <select value={sortKey} onChange={e => setSortKey(e.currentTarget.value as SortKey)}
+              className="h-7 px-1.5 text-xs border border-gray-300 rounded bg-white text-black">
+              {(Object.keys(SORT_LABEL) as SortKey[]).map(k => <option key={k} value={k}>{SORT_LABEL[k]}</option>)}
+            </select>
+          )}
+          <span className="text-xs text-gray-400">
+            거래처 {suppliersWithProducts.length}곳 · 상품 {rows.length}개
+          </span>
+        </div>
       </div>
 
       {!cafe24Connected && (
         <div className={`${styles.msgWarn} mb-4`}>
           카페24 미연동 — 진열/시즌오프 버튼은 내부 상태만 바뀝니다. (설정에서 카페24 연동 시 진열도 함께 반영)
         </div>
+      )}
+
+      {salesReady && (
+        <p className="text-[11px] text-gray-400 mb-2">
+          판매 = 출고 − 반품·교환 수거 (샘플요청·협찬 제외, 교환은 1장) · 출고 기록은 11/30부터
+          {noLocSold !== 0 && <span className="text-amber-700"> · 호수 연결 안 된 거래처 판매 {noLocSold}장 (회계 거래처에서 호수 연결 필요)</span>}
+        </p>
       )}
 
       {loadError && (
@@ -232,7 +275,18 @@ export default function ProductStatusPage() {
                     <span className="text-[11px] text-gray-400">{s.loc}</span>
                   </div>
                   <div className="flex items-center gap-3">
-                    <span className="text-xs text-gray-500">상품 {list.length}개</span>
+                    {salesReady && (() => {
+                      const sl = supplierSales[s.id];
+                      return (
+                        <span className="grid grid-cols-[4.5rem_5rem_4.5rem_6rem] text-[11px] text-gray-500 tabular-nums text-right">
+                          <span>7일 <b className="text-black">{sl?.sold_7d ?? 0}</b></span>
+                          <span>30일 <b className="text-black">{sl?.sold_30d ?? 0}</b></span>
+                          <span>누적 <b className="text-black">{sl?.sold_total ?? 0}</b></span>
+                          <span>{sl?.last_sold_at ? `최근 ${sl.last_sold_at.slice(5, 10).replace("-", "/")}` : "판매 없음"}</span>
+                        </span>
+                      );
+                    })()}
+                    <span className="w-16 text-right text-xs text-gray-500">상품 {list.length}개</span>
                     <span className="text-gray-300 text-xs">{isOpen ? "▲" : "▼"}</span>
                   </div>
                 </button>
@@ -244,6 +298,7 @@ export default function ProductStatusPage() {
                         <th className={styles.thLeft}>상품명</th>
                         <th className={styles.thLeft}>도매상품명</th>
                         <th className={styles.th}>등록일</th>
+                        {salesReady && <th className={styles.th}>판매 30일/누적</th>}
                         <th className={styles.th}>품절</th>
                         <th className={styles.th}>진열</th>
                         <th className={styles.th}>시즌</th>
@@ -264,6 +319,11 @@ export default function ProductStatusPage() {
                             </td>
                             <td className={styles.tdText}>{row.wholesale_name || "—"}</td>
                             <td className={styles.tdCenter}>{fmtDate(row.registered_at || row.launch_date)}</td>
+                            {salesReady && (
+                              <td className={styles.tdCenter + " tabular-nums"}>
+                                {productSales[row.id] ? `${productSales[row.id].sold_30d} / ${productSales[row.id].sold_total}` : "—"}
+                              </td>
+                            )}
                             <td className={styles.tdCenter}>
                               <button type="button" onClick={() => toggleSoldOut(row)}
                                 className={"px-2 py-0.5 rounded border text-[11px] " +
