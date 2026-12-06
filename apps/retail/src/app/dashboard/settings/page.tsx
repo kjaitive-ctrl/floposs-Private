@@ -116,6 +116,8 @@ export default function SettingsPage() {
   const [ownerName, setOwnerName] = useState("");
   const [businessNumber, setBusinessNumber] = useState("");
   const [address, setAddress] = useState("");
+  const [businessType, setBusinessType] = useState("");          // 업태
+  const [businessCategory, setBusinessCategory] = useState("");  // 종목
   const [phone, setPhone] = useState("");
   const [taxInvoiceEmail, setTaxInvoiceEmail] = useState("");
   const [contactEmail, setContactEmail] = useState("");
@@ -153,6 +155,7 @@ export default function SettingsPage() {
           .from("tenants")
           .select(`
             id, company_name, owner_name, phone, address, business_number, default_payment_method,
+            business_type, business_category,
             tax_invoice_email, contact_email,
             warehouse_address, warehouse_same_as_office, warehouse_phone,
             store_name, store_url, cafe24_mall_id, cafe24_global_category_nos,
@@ -209,6 +212,8 @@ export default function SettingsPage() {
         setOwnerName(t.owner_name ?? "");
         setBusinessNumber(bizNumberDigits(t.business_number ?? ""));
         setAddress(t.address ?? "");
+        setBusinessType(t.business_type ?? "");
+        setBusinessCategory(t.business_category ?? "");
         setPhone(t.phone ?? "");
         setTaxInvoiceEmail(t.tax_invoice_email ?? "");
         setContactEmail(t.contact_email ?? "");
@@ -265,6 +270,8 @@ export default function SettingsPage() {
         owner_name: ownerName.trim() || companyName,
         business_number: businessNumber.trim() || null,
         address: address || null,
+        business_type: businessType.trim() || null,
+        business_category: businessCategory.trim() || null,
         phone: phone || null,
         tax_invoice_email: taxInvoiceEmail.trim() || null,
         contact_email: contactEmail.trim() || null,
@@ -277,6 +284,7 @@ export default function SettingsPage() {
       .eq("id", tenant.id)
       .select(`
         id, company_name, owner_name, phone, address, business_number, default_payment_method,
+        business_type, business_category,
         tax_invoice_email, contact_email,
         warehouse_address, warehouse_same_as_office, warehouse_phone,
         store_name, store_url,
@@ -478,8 +486,20 @@ export default function SettingsPage() {
                     onChange={e => setBusinessNumber(bizNumberDigits(e.target.value))} />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={styles.modalLabel}>업태</label>
+                  <input className={styles.modalInput} placeholder="예: 도매 및 소매업"
+                    value={businessType} onChange={e => setBusinessType(e.target.value)} />
+                </div>
+                <div>
+                  <label className={styles.modalLabel}>종목</label>
+                  <input className={styles.modalInput} placeholder="예: 여자용 겉옷 소매업"
+                    value={businessCategory} onChange={e => setBusinessCategory(e.target.value)} />
+                </div>
+              </div>
               <div>
-                <label className={styles.modalLabel}>사무실주소</label>
+                <label className={styles.modalLabel}>사무실주소 (부가세자료에 들어가는 주소)</label>
                 <input className={styles.modalInput} placeholder="(선택)"
                   value={address} onChange={e => setAddress(e.target.value)} />
               </div>

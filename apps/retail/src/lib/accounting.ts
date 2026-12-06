@@ -270,11 +270,6 @@ export async function loadBizInfo(tenantId: string): Promise<{ info: BizInfo | n
   const { data, error } = await supabase.from("tenants").select(BIZ_COLS).eq("id", tenantId).maybeSingle();
   return { info: (data as BizInfo | null) ?? null, error: error?.message ?? null };
 }
-export async function saveBizInfo(tenantId: string, patch: Partial<Pick<BizInfo, "biz_address" | "business_type" | "business_category">>): Promise<string | null> {
-  const { error } = await supabase.from("tenants").update(patch).eq("id", tenantId);
-  return error?.message ?? null;
-}
-
 // ── 매트릭스 행 (cash_line_items) ──────────────────────────────
 const LINE_ITEM_COLS = "id, direction, account_id, counterparty_id, management_tag, memo, vat_type, sort_order, kind, bank_account_id, group_id";
 

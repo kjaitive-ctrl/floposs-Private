@@ -4,12 +4,12 @@
 // - 숫자는 DB(vat_purchase_statement, 마이그 258): 상품매입 줄·과세·"확정"된 날만, 통장 전부 합침
 // - 확정 안 된 날 금액은 그림에 안 들어감 → 위에 경고
 // - 월은 ‹ › 로 지난달도 봄 (입출금 탭과 같은 달)
-// - 사업자 정보는 매장(tenants)에서 — 업태/종목·사업장 주소는 여기서 적으면 DB 에 저장
+// - 사업자 정보는 내정보(tenants)에서 불러오기만 — 고치는 곳은 내정보 한 곳
 import { useEffect, useState } from "react";
 import { styles } from "@/common/styles";
 import { formatComma } from "@/lib/format";
 import {
-  monthRange, loadVatPurchaseStatement, loadBizInfo, saveBizInfo,
+  monthRange, loadVatPurchaseStatement, loadBizInfo,
   type VatStatementRow, type BizInfo,
 } from "@/lib/accounting";
 import { drawVatStatement, canvasToBlob, vatFileName } from "@/lib/vatStatementImage";
@@ -54,20 +54,10 @@ export default function VatPanel({ tenantId, anchor, onAnchorChange }: Props) {
   const sum = (k: "total" | "supply" | "vat") => shown.reduce((s, r) => s + r[k], 0);
   const missing = info ? [
     !info.business_type && "업태", !info.business_category && "종목",
-    !(info.biz_address || info.address) && "사업장 주소", !info.business_number && "사업자번호",
+    !info.address && "주소", !info.business_number && "사업자번호", !info.tax_invoice_email && "세금계산서 메일",
   ].filter(Boolean) as string[] : [];
 
   function shiftMonth(delta: number) { onAnchorChange(new Date(year, month - 1 + delta, 1)); }
-
-  async function saveField(key: "biz_address" | "business_type" | "business_category", value: string) {
-    if (!info) return;
-    const v = value.trim() || null;
-    if ((info[key] ?? null) === v) return;
-    const e = await saveBizInfo(tenantId, { [key]: v });
-    if (e) { setMsg({ text: `저장 실패: ${e}`, error: true }); return; }
-    setInfo({ ...info, [key]: v });
-    setMsg({ text: "사업자 정보 저장됨" });
-  }
 
   function canvasOf(r: VatStatementRow) { return drawVatStatement({ info: info!, row: r, year, month }); }
 
@@ -119,19 +109,17 @@ export default function VatPanel({ tenantId, anchor, onAnchorChange }: Props) {
       {/* 사업자 정보 — 그림 위쪽에 들어감 */}
       {info && (
         <div className={styles.cardSm + " text-[13px]"}>
-          <div className="font-semibold mb-2">그림에 들어가는 사업자 정보 {missing.length > 0 && <span className="ml-2 text-red-600 font-normal">빠진 것: {missing.join(", ")}</span>}</div>
-          <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 items-center max-w-3xl">
+          <div className="font-semibold mb-2 flex items-center gap-2">
+            그림에 들어가는 사업자 정보
+            {missing.length > 0 && <span className="text-red-600 font-normal">빠진 것: {missing.join(", ")}</span>}
+            <a href="/dashboard/settings" className="ml-auto text-[12px] font-normal text-gray-500 hover:text-black underline">내정보에서 고치기 →</a>
+          </div>
+          <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 max-w-3xl">
             <span className="text-gray-500">사업자/대표자</span><span>{info.company_name} / {info.owner_name}</span>
-            <span className="text-gray-500">사업자번호</span><span>{info.business_number || <span className="text-red-600">없음 (매장 설정에서)</span>}</span>
-            <span className="text-gray-500">사업장 주소</span>
-            <input defaultValue={info.biz_address ?? ""} placeholder={info.address ? `비우면 매장 주소: ${info.address}` : "사업자등록증 주소"}
-              onBlur={e => saveField("biz_address", e.target.value)} className={styles.inputSm} />
-            <span className="text-gray-500">업태 / 종목</span>
-            <div className="flex gap-2">
-              <input defaultValue={info.business_type ?? ""} placeholder="업태 (예: 도매 및 소매업)" onBlur={e => saveField("business_type", e.target.value)} className={styles.inputSm} />
-              <input defaultValue={info.business_category ?? ""} placeholder="종목 (예: 여자용 겉옷 소매업)" onBlur={e => saveField("business_category", e.target.value)} className={styles.inputSm} />
-            </div>
-            <span className="text-gray-500">전자메일</span><span>{info.tax_invoice_email || <span className="text-red-600">없음 (매장 설정의 세금계산서 메일)</span>}</span>
+            <span className="text-gray-500">사업자번호</span><span>{info.business_number || "—"}</span>
+            <span className="text-gray-500">주소</span><span>{info.address || "—"}</span>
+            <span className="text-gray-500">업태 / 종목</span><span>{[info.business_type, info.business_category].filter(Boolean).join(" / ") || "—"}</span>
+            <span className="text-gray-500">전자메일</span><span>{info.tax_invoice_email || "—"}</span>
           </div>
         </div>
       )}

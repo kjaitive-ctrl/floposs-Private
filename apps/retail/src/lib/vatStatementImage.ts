@@ -47,7 +47,7 @@ export function drawVatStatement({ info, row, year, month }: VatImageInput): HTM
   const measure = document.createElement("canvas").getContext("2d")!;
   const LABEL_W = 150;
   const valueW = W - PAD * 2 - LABEL_W;
-  const address = info.biz_address || info.address || "";
+  const address = info.address || "";   // 내정보 사무실주소
   measure.font = `bold 15px ${FONT}`;
   const addrLines = wrap(measure, address, valueW);
   const typeLine = [info.business_type, info.business_category].filter(Boolean).join(" / ");

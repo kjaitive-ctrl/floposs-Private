@@ -33,6 +33,8 @@ export interface TenantBase {
 // ── tenant 풀 (마이그 189 신규 6필드 + 구독 nested) ──
 // /dashboard/settings + me API 가 select 하는 풀 정보.
 export interface TenantFull extends TenantBase {
+  business_type?: string | null;       // 업태 (부가세자료 그림에 들어감)
+  business_category?: string | null;   // 종목
   tax_invoice_email: string | null;
   contact_email: string | null;
   warehouse_address: string | null;
