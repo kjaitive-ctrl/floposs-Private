@@ -62,7 +62,9 @@ export interface OrderItem {
   product_name: string | null;
   wholesale_name: string | null;
   variant_label: string | null;
-  supplier_name: string | null;
+  supplier_name: string | null;   // 표시용 — 붙은 회계 거래처 이름 (DB 트리거가 맞춤)
+  // 마이그 251/272 — 회계 거래처. 상품이 있으면 상품의 거래처(호수)로 DB 가 정함.
+  counterparty_id?: string | null;
   unit_price: number | null;
   quantity: number;
   sort_order: number;
@@ -143,6 +145,16 @@ export async function addOrderItem(tenantId: string, fields: OrderItemPatch): Pr
     .select("*").single();
   if (error) { console.error("addOrderItem:", error); return { item: null, error: error.message }; }
   return { item: data as OrderItem, error: null };
+}
+
+// 거래처·상품을 바꾼 뒤 DB 트리거가 정한 값(회계 거래처 ID·표시 이름·상품)을 받아옴 — 마이그 272.
+export async function updateOrderItemAndRead(id: string, patch: OrderItemPatch):
+  Promise<{ row: Pick<OrderItem, "product_id" | "variant_id" | "counterparty_id" | "supplier_name"> | null; error: string | null }> {
+  const { data, error } = await supabase.from("purchase_order_items")
+    .update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id)
+    .select("product_id, variant_id, counterparty_id, supplier_name").single();
+  if (error) { console.error("updateOrderItemAndRead:", error); return { row: null, error: error.message }; }
+  return { row: data, error: null };
 }
 
 export async function updateOrderItem(id: string, patch: OrderItemPatch): Promise<string | null> {

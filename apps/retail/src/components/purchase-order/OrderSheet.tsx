@@ -22,7 +22,7 @@ import { loadCounterparties } from "@/lib/accounting";
 
 import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, shipItems, cancelShipment,
-  loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, deleteOrderItem, moveOrderItemToToday,
+  loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem, moveOrderItemToToday,
 } from "@/lib/purchaseOrder";
 import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
@@ -75,8 +75,8 @@ function focusCell(id: string) {
 
 export default function OrderSheet({ tenantId }: { tenantId: string }) {
   const [products, setProducts] = useState<OrderProduct[]>([]);
-  // 회계 거래처 이름 (마이그 251) — 주문서 거래처 칸 후보. 새 이름을 적으면 DB 가 거래처를 만듦.
-  const [counterpartyNames, setCounterpartyNames] = useState<string[]>([]);
+  // 회계 거래처 (id·이름) — 상품 없는 줄의 거래처 칸 후보. 고르면 ID 로 저장, 목록에 없으면 새로 만들지 물음 (마이그 272).
+  const [counterparties, setCounterparties] = useState<{ id: string; name: string }[]>([]);
   const [items, setItems] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState(EMPTY_DRAFT);
@@ -111,7 +111,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       loadCounterparties(tenantId),
     ]);
     setProducts(prods);
-    setCounterpartyNames(cps.map(c => c.name));
+    setCounterparties(cps.map(c => ({ id: c.id, name: c.name })));
     setItems(its.filter(hasContent));
     setStoreName(tenantRes.data?.store_name ?? "");
     setCompanyName(tenantRes.data?.company_name ?? "");
@@ -127,12 +127,33 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     setItems(prev => prev.map(i => i.id === id ? { ...i, ...patch } : i));
   }
 
+  // 거래처 칸에 적은 글자 → 회계 거래처 ID (목록에 있으면 ID 로 보냄). 목록에 없으면 새 거래처를 만들지 물음.
+  // 반환 null = 취소. 마이그 272: 이름으로 붙이는 건 "새 거래처 만들기"일 때만.
+  function supplierPatch(text: string): OrderItemPatch | null {
+    const name = text.trim();
+    if (!name) return { counterparty_id: null, supplier_name: null };
+    const hit = counterparties.find(c => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (hit) return { counterparty_id: hit.id };
+    if (!confirm(`"${name}" 은(는) 회계 거래처 목록에 없습니다. 새 거래처로 만들까요?`)) return null;
+    return { supplier_name: name };
+  }
+
+  // 저장 후 DB 가 정한 거래처(ID·이름)를 화면에 반영. 새 거래처가 생겼으면 목록에도 추가.
+  async function saveAndSyncSupplier(item: OrderItem, patch: OrderItemPatch) {
+    const { row, error } = await updateOrderItemAndRead(item.id, patch);
+    if (error || !row) { setStatusErr(`저장 실패: ${error ?? "알 수 없는 오류"}`); loadAll(); return; }
+    patchLocal(item.id, row);
+    if (row.counterparty_id && row.supplier_name && !counterparties.some(c => c.id === row.counterparty_id)) {
+      setCounterparties(prev => [...prev, { id: row.counterparty_id!, name: row.supplier_name! }]);
+    }
+  }
+
   function handlePick(item: OrderItem, product: OrderProduct) {
+    // 거래처는 보내지 않음 — 상품의 거래처(호수)로 DB 가 정함 (마이그 272). 화면엔 상품 거래처를 먼저 보여줌.
     const patch: OrderItemPatch = {
       product_id: product.id,
       product_name: product.consumer_name || product.wholesale_name || "",
       wholesale_name: product.wholesale_name || "",
-      supplier_name: product.wholesale_supplier || "",
       unit_price: product.effective_price || 0,
       variant_id: null,
       variant_label: "",
@@ -145,8 +166,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         if (err) setStatusErr(`지그재그 상품번호 기억 실패: ${err}`);
       });
     }
-    patchLocal(item.id, patch);
-    updateOrderItem(item.id, patch);
+    patchLocal(item.id, { ...patch, supplier_name: product.wholesale_supplier || item.supplier_name });
+    saveAndSyncSupplier(item, patch);
   }
 
   function handleZigzagDone(newItems: OrderItem[], summary: string) {
@@ -185,6 +206,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const name = draft.product_name.trim();
     const wholesaleName = draft.wholesale_name.trim();
     if (!name && !wholesaleName) { focusCell("po-draft-name"); return; }
+    // 상품을 고른 줄은 거래처를 보내지 않음 — 상품의 거래처로 DB 가 정함. 직접 적은 줄만 거래처 ID/새 거래처.
+    const supplier = draft.product_id ? {} : supplierPatch(draft.supplier_name);
+    if (supplier === null) { focusCell("po-draft-supplier"); return; }
     savingDraft.current = true;
     setSaving(true);
     setDraftMsg(null);
@@ -194,13 +218,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         variant_id: draft.variant_id,
         product_name: name || null,
         wholesale_name: wholesaleName || null,
-        supplier_name: draft.supplier_name.trim() || null,
+        ...supplier,
         variant_label: draft.variant_label || null,
         unit_price: draft.unit_price,
         quantity: draft.quantity,
       });
       if (error || !item) { setDraftMsg({ text: `등록 실패: ${error ?? "저장된 줄을 받지 못했습니다"}`, error: true }); return; }
       setItems(prev => [...prev, item]);
+      if (item.counterparty_id && item.supplier_name && !counterparties.some(c => c.id === item.counterparty_id)) {
+        setCounterparties(prev => [...prev, { id: item.counterparty_id!, name: item.supplier_name! }]);
+      }
       // 지난 날짜를 보다가 등록해도 방금 넣은 줄이 보이도록 오늘로 돌아옴
       const createdDate = kstDate(item.created_at);
       setToday(createdDate);
@@ -454,13 +481,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     updateOrderItem(item.id, { quantity: item.quantity ?? 0 });
   }
 
-  // 거래처 칸 후보 — 회계 거래처 목록 + 상품에 적힌 거래처 + 지금까지 주문에 쓴 거래처
-  const supplierOptions = useMemo(() => {
-    const set = new Set<string>(counterpartyNames.map(n => n.trim()).filter(Boolean));
-    for (const p of products) if (p.wholesale_supplier?.trim()) set.add(p.wholesale_supplier.trim());
-    for (const i of items) if (i.supplier_name?.trim()) set.add(i.supplier_name.trim());
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "ko"));
-  }, [products, items, counterpartyNames]);
+  // 거래처 칸 후보 = 회계 거래처 목록 (고르면 그 ID 로 저장). 상품 없는 줄에서만 씀.
+  const supplierOptions = useMemo(
+    () => Array.from(new Set(counterparties.map(c => c.name.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, "ko")),
+    [counterparties]
+  );
 
   const stockItems = useMemo(() => items.filter(item => stockOf(item) > 0), [items]);
   const stockTotal = stockItems.reduce((sum, item) => sum + stockOf(item), 0);
@@ -620,10 +645,17 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           />
         </td>
         <td className={ws.td}>
-          <SuggestInput value={draft.supplier_name} placeholder="거래처" options={supplierOptions}
-            onChange={text => setDraft(d => ({ ...d, supplier_name: text }))}
-            onKeyDownNav={handleDraftEnter}
-            className={ws.input} />
+          {draft.product_id ? (
+            // 상품을 고르면 거래처는 상품의 거래처 (바꾸려면 상품 화면에서) — 마이그 272
+            <div className={ws.input + " flex items-center text-gray-700 bg-gray-50"} title="상품의 거래처 — 바꾸려면 상품 화면에서">
+              {draft.supplier_name || "-"}
+            </div>
+          ) : (
+            <SuggestInput id="po-draft-supplier" value={draft.supplier_name} placeholder="거래처" options={supplierOptions}
+              onChange={text => setDraft(d => ({ ...d, supplier_name: text }))}
+              onKeyDownNav={handleDraftEnter}
+              className={ws.input} />
+          )}
         </td>
         <td className={ws.td}>
           {options.length > 0 ? (
@@ -759,9 +791,21 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           />
         </td>
         <td className={ws.td}>
-          <SuggestInput value={item.supplier_name ?? ""} placeholder="거래처" options={supplierOptions}
-            onCommit={v => { patchLocal(item.id, { supplier_name: v }); updateOrderItem(item.id, { supplier_name: v || null }); }}
-            className={ws.input} />
+          {item.product_id ? (
+            // 상품이 있는 줄 = 상품의 거래처(호수)로 DB 가 정함 — 마이그 272
+            <div className={ws.input + " flex items-center truncate text-gray-700 bg-gray-50"} title="상품의 거래처 — 바꾸려면 상품 화면에서">
+              {item.supplier_name || "-"}
+            </div>
+          ) : (
+            <SuggestInput value={item.supplier_name ?? ""} placeholder="거래처" options={supplierOptions}
+              onCommit={v => {
+                const patch = supplierPatch(v);
+                if (!patch) { patchLocal(item.id, { supplier_name: item.supplier_name }); return; }
+                patchLocal(item.id, { supplier_name: v.trim() || null });
+                saveAndSyncSupplier(item, patch);
+              }}
+              className={ws.input} />
+          )}
         </td>
         <td className={ws.td}>
           {options.length > 0 ? (
