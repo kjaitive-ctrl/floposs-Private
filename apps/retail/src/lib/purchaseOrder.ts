@@ -10,6 +10,7 @@ export interface OrderProductVariant {
   color: string | null;
   size: string | null;
   option3: string | null;
+  sold_out?: boolean | null;   // SKU(컬러) 품절 — 마이그 188/274
 }
 
 export interface OrderProduct {
@@ -32,7 +33,7 @@ export async function loadOrderProducts(tenantId: string): Promise<OrderProduct[
   type Row = { id: string; consumer_name: string | null; wholesale_name: string | null; wholesale_supplier: string | null; wholesale_price: number | null; wholesale_discount_price: number | null; wholesale_price_current: number | null; sold_out: boolean | null; product_variants: (OrderProductVariant & { is_active: boolean | null })[] | null };
   const { rows: data, error } = await fetchAllRows<Row>(() => supabase
     .from("products")
-    .select("id, consumer_name, wholesale_name, wholesale_supplier, wholesale_price, wholesale_discount_price, wholesale_price_current, sold_out, product_variants(id, color, size, option3, is_active)")
+    .select("id, consumer_name, wholesale_name, wholesale_supplier, wholesale_price, wholesale_discount_price, wholesale_price_current, sold_out, product_variants(id, color, size, option3, is_active, sold_out)")
     .eq("tenant_id", tenantId)
     .eq("is_active", true)
     .order("id"));
@@ -77,7 +78,8 @@ export interface OrderItem {
   held_at?: string | null;
   // 마이그 238 — 입고수량 + 미입고(held_at 을 같이 쓰고 이유로 구분).
   received_quantity?: number | null;
-  held_reason?: "not_received" | null;
+  // 마이그 274 — sold_out = 거래처 품절(끝난 줄, 입고 대기·이미지에서 빠짐)
+  held_reason?: "not_received" | "sold_out" | null;
   // 마이그 239 — 보유재고 출고(누적).
   shipped_quantity?: number | null;
   shipped_at?: string | null;
@@ -104,6 +106,27 @@ export function stockOf(item: OrderItem): number {
   if (item.is_sample_request) return 0;
   return Math.max(0, (item.received_quantity ?? 0) + (item.returned_quantity ?? 0)
     - (item.shipped_quantity ?? 0) - (item.removed_quantity ?? 0));
+}
+
+// ── 거래처 품절 (마이그 274) — 범위: 이 줄만 / 같은 컬러 SKU 전부 / 상품 전체 ──
+export type SoldOutScope = "line" | "color" | "product";
+export async function markSoldOut(itemId: string, scope: SoldOutScope, includeWaiting: boolean):
+  Promise<{ lineIds: string[]; skusMarked: number; zigzagOrderNos: string[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_sold_out", { p_item_id: itemId, p_scope: scope, p_include_waiting: includeWaiting });
+  if (error) return { lineIds: [], skusMarked: 0, zigzagOrderNos: [], error: error.message };
+  const r = data as { line_ids: string[]; skus_marked: number; zigzag_order_nos: string[] };
+  return { lineIds: r.line_ids ?? [], skusMarked: r.skus_marked ?? 0, zigzagOrderNos: r.zigzag_order_nos ?? [], error: null };
+}
+
+export async function releaseSoldOut(itemId: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_sold_out_release", { p_item_id: itemId });
+  return error?.message ?? null;
+}
+
+// 품절 상품·SKU 를 주문서에서 다시 고를 때 — 품절 해제 (재입고)
+export async function restockProduct(productId: string, variantId?: string | null): Promise<string | null> {
+  const { error } = await supabase.rpc("po_restock", { p_product_id: productId, p_variant_id: variantId ?? null });
+  return error?.message ?? null;
 }
 
 // ── 거래처 반품 · 재고 조정 (마이그 273) — 수량 변경은 DB 함수만 ──

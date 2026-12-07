@@ -31,13 +31,13 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
   const [rect, setRect] = useState<{ top: number; left: number; width: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 전체 품절 상품은 검색에서만 뺌 — 이미 등록한 줄은 옵션·이미지에 상품 정보가 계속 필요.
+  // 전체 품절 상품은 글자를 적어 찾을 때만 맨 뒤에 "(품절)"로 보임 — 고르면 주문서가 품절 해제(재입고)를 물음 (마이그 274).
   const term = value.trim().toLowerCase();
+  const match = (p: OrderProduct) =>
+    (p.consumer_name ?? "").toLowerCase().includes(term) || (p.wholesale_name ?? "").toLowerCase().includes(term);
   const orderable = products.filter(p => !p.sold_out);
   const hits = term
-    ? orderable.filter(p =>
-        (p.consumer_name ?? "").toLowerCase().includes(term) ||
-        (p.wholesale_name ?? "").toLowerCase().includes(term))
+    ? [...orderable.filter(match), ...products.filter(p => p.sold_out && match(p))]
     : orderable;
 
   function openDropdown() {
@@ -105,6 +105,7 @@ export default function ProductPickerCombobox({ id, products, value, onTextChang
                 <span className="text-gray-500 ml-1">· {p.consumer_name}</span>
               )}
               {p.wholesale_supplier && <span className="text-gray-500 ml-1">({p.wholesale_supplier})</span>}
+              {p.sold_out && <span className="ml-1 text-red-600 font-medium">(품절)</span>}
             </button>
           ))}
         </div>,
