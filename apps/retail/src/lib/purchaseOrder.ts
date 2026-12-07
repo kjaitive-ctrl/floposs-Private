@@ -151,13 +151,16 @@ export async function updateOrderItem(id: string, patch: OrderItemPatch): Promis
   return error?.message ?? null;
 }
 
-// 보류해 둔 줄을 오늘 주문으로 옮김 — 날짜 기준이 created_at 이라 지금 시각으로 바꾸고 보류 해제.
-export async function moveOrderItemToToday(id: string): Promise<{ created_at: string | null; error: string | null }> {
-  const now = new Date().toISOString();
-  const { error } = await supabase.from("purchase_order_items")
-    .update({ created_at: now, held_at: null, held_reason: null, updated_at: now }).eq("id", id);
-  if (error) { console.error("moveOrderItemToToday:", error); return { created_at: null, error: error.message }; }
-  return { created_at: now, error: null };
+// [오늘로] — DB 함수 po_move_to_today (마이그 271).
+// 일부만 입고된 줄은 원래 줄을 입고수량으로 닫고 남은 수량만 오늘 새 줄로 나눔.
+// 입고가 없는 줄(보류·전량 미입고)은 줄 전체를 오늘로.
+export type MoveToTodayResult = {
+  split: boolean; item_id: string; created_at: string; moved_quantity: number; kept_quantity?: number;
+};
+export async function moveOrderItemToToday(id: string): Promise<{ result: MoveToTodayResult | null; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_move_to_today", { p_item_id: id });
+  if (error) { console.error("moveOrderItemToToday:", error); return { result: null, error: error.message }; }
+  return { result: data as MoveToTodayResult, error: null };
 }
 
 // 자식 레코드가 이 테이블을 참조하는 곳이 없어서 완전삭제로 충분.

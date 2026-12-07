@@ -294,15 +294,26 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   }
 
   // 넘어온 보류 줄을 오늘 주문으로 — 보류가 풀리고 오늘 날짜의 거래처 묶음으로 들어가 이미지 복사에 포함됨.
+  // 일부만 입고된 줄은 남은 수량만 오늘 새 줄로 나뉨(원래 줄은 입고수량으로 닫힘) — DB 함수 po_move_to_today.
   async function handleMoveToToday(item: OrderItem) {
     setStatusErr(null);
-    const { created_at, error } = await moveOrderItemToToday(item.id);
-    if (error || !created_at) { setStatusErr(`오늘로 옮기기 실패: ${error ?? "알 수 없는 오류"}`); return; }
-    patchLocal(item.id, { created_at, held_at: null, held_reason: null });
-    const movedDate = kstDate(created_at);
+    const { result, error } = await moveOrderItemToToday(item.id);
+    if (error || !result) { setStatusErr(`오늘로 옮기기 실패: ${error ?? "알 수 없는 오류"}`); return; }
+    const name = item.product_name || item.wholesale_name || "(이름 없음)";
+    if (result.split) {
+      const { data: added, error: loadErr } = await supabase.from("purchase_order_items")
+        .select("*").eq("id", result.item_id).single();
+      patchLocal(item.id, { quantity: result.kept_quantity ?? item.quantity, held_at: null, held_reason: null });
+      if (loadErr || !added) { loadAll(); }
+      else setItems(prev => [...prev, added as OrderItem]);
+      setDraftMsg({ text: `남은 ${result.moved_quantity}장만 오늘 주문으로: ${name} (${kstMonthDay(item.created_at)} 주문분은 ${result.kept_quantity}장으로 마감)` });
+    } else {
+      patchLocal(item.id, { created_at: result.created_at, held_at: null, held_reason: null });
+      setDraftMsg({ text: `오늘 주문으로 옮김: ${name} (${kstMonthDay(item.created_at)} 주문분)` });
+    }
+    const movedDate = kstDate(result.created_at);
     setToday(movedDate);
     setSelectedDate(movedDate);
-    setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)} 주문분)` });
   }
 
   // 반품·교환·수거·메모·보류 저장 — 실패하면 화면을 되돌리고 알려줌.
@@ -814,7 +825,9 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             </button>
             {item.held_at && createdDate < selectedDate && (
               <button type="button" onClick={() => handleMoveToToday(item)}
-                title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
+                title={received > 0 && received < item.quantity
+                  ? `안 들어온 ${item.quantity - received}장만 오늘 주문으로 (원래 줄은 ${received}장으로 마감)`
+                  : "보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"}
                 className={ws.btn + tone.normal}>오늘로</button>
             )}
           </div>
