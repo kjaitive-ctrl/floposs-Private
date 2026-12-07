@@ -4,6 +4,7 @@
 // 몇 번 눌러도 안전) + 이름/구분 인라인 수정 + 비활성화 + 직접 추가.
 // 시스템계정(보통예금/부가세대급금/부가세예수금/재고자산)도 보이되 잠금 — 전표에 자동으로 잡히는 계정.
 // 보통예금 아래에는 통장(국민 기본 등)이 세부로 붙음 (마이그 253·257). 마이그 230.
+// 차감 대상(마이그 270): 고르면 원래 계정 바로 아래 "└ (−)"로 붙고, 전표에선 원래 계정 쪽에 마이너스로 적힘.
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { styles } from "@/common/styles";
 import {
@@ -82,6 +83,7 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
   async function handleRegubun(acc: Account, gubun: Gubun) {
     const { error } = await updateAccount(acc.id, { gubun });
     if (error) { alert(error); return; }
+    if (accounts.some(a => a.contra_of === acc.id)) { loadAll(); return; }   // 차감계정 분류도 DB 가 같이 바꿈
     setAccounts(prev => prev.map(a => a.id === acc.id ? { ...a, gubun } : a));
   }
 
@@ -92,14 +94,56 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
     setAccounts(prev => prev.map(a => a.id === acc.id ? { ...a, depreciable: on } : a));
   }
 
+  // 차감 대상 고르기 — 분류는 DB 가 원래 계정에 맞춤, 그 계정 전표 줄도 DB 가 다시 맞춤 (마이그 270)
+  async function handleContra(acc: Account, contraOf: string) {
+    const { error } = await updateAccount(acc.id, { contra_of: contraOf || null });
+    if (error) { alert(error); return; }
+    loadAll();
+  }
+
   async function handleDeactivate(acc: Account) {
     if (acc.system_key) return;   // 자동으로 잡히는 계정은 지울 수 없음
+    if (accounts.some(a => a.contra_of === acc.id)) { alert(`"${acc.name}"을(를) 차감하는 계정이 있어요 — 그 계정의 차감 대상을 먼저 비우세요.`); return; }
     if (!confirm(`"${acc.name}" 계정을 목록에서 지울까요? 이미 쓰인 전표는 그대로 남아요.`)) return;
     await deactivateAccount(acc.id);
     setAccounts(prev => prev.filter(a => a.id !== acc.id));
   }
 
-  const grouped = GUBUN_ORDER.map(g => ({ gubun: g, list: accounts.filter(a => a.gubun === g).sort((a, b) => a.code - b.code) }));
+  // 분류별 목록 — 차감계정은 원래 계정 바로 아래
+  const byCode = (a: Account, b: Account) => a.code - b.code;
+  const grouped = GUBUN_ORDER.map(g => {
+    const inGubun = accounts.filter(a => a.gubun === g);
+    const ids = new Set(inGubun.map(a => a.id));
+    const list: Account[] = [];
+    for (const parent of inGubun.filter(a => !a.contra_of || !ids.has(a.contra_of)).sort(byCode)) {
+      list.push(parent);
+      list.push(...inGubun.filter(a => a.contra_of === parent.id).sort(byCode));
+    }
+    return { gubun: g, list };
+  });
+  const nameOf = (id: string | null | undefined) => accounts.find(a => a.id === id)?.name ?? "";
+
+  // 차감 대상 칸 — 고를 수 있는 계정: 자기·차감계정·영업외손익(수익·비용 섞임) 제외.
+  // 이미 누가 이 계정을 차감하고 있으면 이 계정은 차감계정이 될 수 없음.
+  function contraCell(acc: Account) {
+    const hasChildren = accounts.some(a => a.contra_of === acc.id);
+    if (hasChildren) return <span className="text-[11px] text-gray-400">차감계정 있음</span>;
+    return (
+      <select value={acc.contra_of ?? ""} onChange={e => handleContra(acc, e.target.value)}
+        title="이 계정이 어느 계정을 빼는지 — 전표에서 그 계정 쪽에 마이너스로 적혀요"
+        className={styles.gridInput + (acc.contra_of ? " text-red-700" : " text-gray-400")}>
+        <option value="">-</option>
+        {GUBUN_ORDER.filter(g => g !== "영업외손익").map(g => {
+          const opts = accounts.filter(a => a.gubun === g && a.id !== acc.id && !a.contra_of).sort(byCode);
+          return opts.length === 0 ? null : (
+            <optgroup key={g} label={g}>
+              {opts.map(a => <option key={a.id} value={a.id}>{a.name} 차감</option>)}
+            </optgroup>
+          );
+        })}
+      </select>
+    );
+  }
 
   return (
     <div className={styles.cardSm}>
@@ -120,17 +164,18 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
               <th className={styles.th}>코드</th>
               <th className={styles.thLeft}>이름</th>
               <th className={styles.th}>구분</th>
+              <th className={styles.th + " w-[150px]"} title="이 계정이 빼는 원래 계정 (예: 운반비 차감 → 운반비)">차감 대상</th>
               <th className={styles.th}></th>
             </tr>
           </thead>
           <tbody>
             {accounts.length === 0 ? (
-              <tr><td colSpan={4} className="text-center text-gray-400 py-6 text-xs">아직 계정과목이 없어요 — 위에서 표준 계정과목을 불러오거나 아래에서 직접 추가하세요.</td></tr>
+              <tr><td colSpan={5} className="text-center text-gray-400 py-6 text-xs">아직 계정과목이 없어요 — 위에서 표준 계정과목을 불러오거나 아래에서 직접 추가하세요.</td></tr>
             ) : (
               grouped.map(({ gubun, list }) => list.length === 0 ? null : (
                 <Fragment key={gubun}>
                   <tr>
-                    <td colSpan={4} className="px-2 pt-3 pb-1 text-xs font-semibold text-gray-400">{gubun}</td>
+                    <td colSpan={5} className="px-2 pt-3 pb-1 text-xs font-semibold text-gray-400">{gubun}</td>
                   </tr>
                   {list.map(acc => acc.system_key ? (
                     // 자동으로 잡히는 계정 — 잠금. 보통예금 아래엔 통장 목록
@@ -138,16 +183,22 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
                       <tr className={styles.tr + " bg-gray-50"}>
                         <td className={styles.tdCenter + " text-gray-400"}>{acc.code}</td>
                         <td className={styles.tdText}>
+                          {acc.contra_of && <span className="pl-2 text-red-700">└ (−)</span>}
                           <span className="px-2 font-medium text-black">{acc.name}</span>
                           <span className="ml-2 text-[11px] text-gray-500">{SYSTEM_NOTE[acc.system_key] ?? "자동"}</span>
                         </td>
                         <td className={styles.tdCenter + " text-gray-600"}>{acc.gubun}</td>
+                        <td className={styles.tdCenter}>
+                          {/* 자동 계정 중 차감 연결을 바꿀 수 있는 건 감가상각누계액뿐 (어느 자산을 빼는지) */}
+                          {acc.system_key === "accumulated_depreciation" ? contraCell(acc)
+                            : <span className="text-[11px] text-gray-400">{acc.contra_of ? `${nameOf(acc.contra_of)} 차감` : "-"}</span>}
+                        </td>
                         <td className={styles.tdCenter}><span className="text-[11px] text-gray-400" title="전표에 자동으로 잡히는 계정이라 이름·구분·삭제 잠금">🔒 자동</span></td>
                       </tr>
                       {acc.system_key === "cash" && banks.map(b => (
                         <tr key={b.id} className="border-b border-gray-50">
                           <td></td>
-                          <td className="px-2 py-1 text-[11px] text-gray-600" colSpan={3}>
+                          <td className="px-2 py-1 text-[11px] text-gray-600" colSpan={4}>
                             └ 통장: {b.name}{b.account_number ? ` ${b.account_number}` : ""}{b.is_default ? " (기본)" : ""}
                           </td>
                         </tr>
@@ -158,8 +209,9 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
                       <td className={styles.tdCenter + " text-gray-400"}>{acc.code}</td>
                       <td className={styles.tdText}>
                         <div className="flex items-center gap-2">
+                          {acc.contra_of && <span className="pl-2 whitespace-nowrap text-red-700" title={`${nameOf(acc.contra_of)}에서 빼는 계정`}>└ (−)</span>}
                           <input defaultValue={acc.name} onBlur={e => handleRename(acc, e.target.value)} className={styles.gridInput} />
-                          {acc.gubun === "비유동자산" && (
+                          {acc.gubun === "비유동자산" && !acc.contra_of && (
                             <label className="flex items-center gap-1 whitespace-nowrap text-[11px] text-gray-600" title="켜면 감가상각 탭에서 이 계정의 자산을 등록할 수 있어요">
                               <input type="checkbox" checked={!!acc.depreciable} onChange={e => handleDepreciable(acc, e.target.checked)} />
                               감가상각 대상
@@ -168,10 +220,14 @@ export default function AccountSettingsPanel({ tenantId }: { tenantId: string })
                         </div>
                       </td>
                       <td className={styles.tdCenter}>
-                        <select value={acc.gubun} onChange={e => handleRegubun(acc, e.target.value as Gubun)} className={styles.gridInput}>
+                        {/* 차감계정의 분류는 원래 계정을 따라감 (DB) */}
+                        <select value={acc.gubun} onChange={e => handleRegubun(acc, e.target.value as Gubun)} disabled={!!acc.contra_of}
+                          title={acc.contra_of ? "차감계정은 원래 계정의 분류를 따라가요" : undefined}
+                          className={styles.gridInput + (acc.contra_of ? " text-gray-400" : "")}>
                           {GUBUN_LIST.map(g => <option key={g} value={g}>{g}</option>)}
                         </select>
                       </td>
+                      <td className={styles.tdCenter}>{contraCell(acc)}</td>
                       <td className={styles.tdCenter}>
                         <button type="button" onClick={() => handleDeactivate(acc)} className="text-gray-400 hover:text-red-600">삭제</button>
                       </td>

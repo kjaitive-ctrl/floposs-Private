@@ -31,6 +31,7 @@ export interface Account {
     | "withholding" | "accrued_payable" | "taxes_dues" | "welfare" | "outsourcing_expense" | "salaries"   // 263
     | "retirement_expense" | "retirement_liability" | null;   // 266
   depreciable?: boolean;   // 감가상각 대상 자산 계정 (비품·차량운반구 등, 마이그 262)
+  contra_of?: string | null;   // 차감 대상 계정 id — 전표에서 그 계정 쪽 마이너스로 적힘 (마이그 270)
 }
 
 export interface Counterparty {
@@ -77,7 +78,7 @@ export function monthRange(anchor: Date): { fromIso: string; toIso: string; labe
 
 // ── 계정과목 ──────────────────────────────
 export async function loadAccounts(tenantId: string, opts?: { includeSystem?: boolean }): Promise<Account[]> {
-  let q = supabase.from("accounts").select("id, code, name, gubun, is_system, system_key, depreciable")
+  let q = supabase.from("accounts").select("id, code, name, gubun, is_system, system_key, depreciable, contra_of")
     .eq("tenant_id", tenantId).eq("is_active", true);
   if (!opts?.includeSystem) q = q.eq("is_system", false);
   const { data, error } = await q.order("code");
@@ -98,7 +99,7 @@ export async function deactivateAccount(id: string): Promise<void> {
   await supabase.from("accounts").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);
 }
 
-export async function updateAccount(id: string, patch: Partial<{ name: string; gubun: Gubun; depreciable: boolean }>): Promise<{ error: string | null }> {
+export async function updateAccount(id: string, patch: Partial<{ name: string; gubun: Gubun; depreciable: boolean; contra_of: string | null }>): Promise<{ error: string | null }> {
   const { error } = await supabase.from("accounts").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) { console.error("updateAccount:", error); return { error: error.message }; }
   return { error: null };

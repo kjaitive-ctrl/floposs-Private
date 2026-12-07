@@ -7,7 +7,7 @@
 // 마이그 229.
 import { useCallback, useEffect, useState } from "react";
 import { styles } from "@/common/styles";
-import { formatComma, parseDigits } from "@/lib/format";
+import { formatComma, parseSignedDigits } from "@/lib/format";
 import AccountCombobox from "@/components/accounting/AccountCombobox";
 import CounterpartyCombobox from "@/components/accounting/CounterpartyCombobox";
 import {
@@ -34,6 +34,12 @@ function sourceLabel(e: JournalEntry): string {
   if (e.source_payroll_run_id) return "급여";
   if (e.source_retirement_line_id) return "퇴직급여";
   return "수동";
+}
+
+// 칸 글자 → 금액 ("-" 만 친 상태는 0). 마이너스 허용 (마이그 270)
+function amountOf(s: string): number {
+  const n = Number(parseSignedDigits(s));
+  return Number.isFinite(n) ? n : 0;
 }
 
 function blankLine(): DraftLine {
@@ -68,9 +74,10 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
   }, [tenantId, fromIso, toIso]);
   useEffect(() => { loadAll(); }, [loadAll]);
 
-  const debitSum = draftLines.reduce((s, l) => s + Number(parseDigits(l.debit) || "0"), 0);
-  const creditSum = draftLines.reduce((s, l) => s + Number(parseDigits(l.credit) || "0"), 0);
-  const balanced = debitSum === creditSum && debitSum > 0;
+  const debitSum = draftLines.reduce((s, l) => s + amountOf(l.debit), 0);
+  const creditSum = draftLines.reduce((s, l) => s + amountOf(l.credit), 0);
+  // 마이너스가 있으면 합이 0 이어도 정상 (보통예금 차 20,000 / 운반비 차 −20,000)
+  const balanced = debitSum === creditSum && draftLines.some(l => l.account_id && (amountOf(l.debit) !== 0 || amountOf(l.credit) !== 0));
 
   function patchLine(i: number, patch: Partial<DraftLine>) {
     setDraftLines(prev => prev.map((l, idx) => idx === i ? { ...l, ...patch } : l));
@@ -86,15 +93,15 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
   async function handleSaveDraft() {
     setDraftErr(null);
     const lines: ManualJournalLineInput[] = draftLines
-      .filter(l => l.account_id && (Number(parseDigits(l.debit) || "0") > 0 || Number(parseDigits(l.credit) || "0") > 0))
+      .filter(l => l.account_id && (amountOf(l.debit) !== 0 || amountOf(l.credit) !== 0))
       .map(l => ({
         account_id: l.account_id,
         counterparty_id: l.counterparty_id || null,
-        debit_amount: Number(parseDigits(l.debit) || "0"),
-        credit_amount: Number(parseDigits(l.credit) || "0"),
+        debit_amount: amountOf(l.debit),
+        credit_amount: amountOf(l.credit),
       }));
     if (lines.length < 2) { setDraftErr("계정이 배정된 줄이 최소 2개 필요해요."); return; }
-    if (lines.some(l => l.debit_amount > 0 && l.credit_amount > 0)) { setDraftErr("한 줄에 차변/대변을 동시에 넣을 수 없어요."); return; }
+    if (lines.some(l => l.debit_amount !== 0 && l.credit_amount !== 0)) { setDraftErr("한 줄에 차변/대변을 동시에 넣을 수 없어요."); return; }
     const sumDebit = lines.reduce((s, l) => s + l.debit_amount, 0);
     const sumCredit = lines.reduce((s, l) => s + l.credit_amount, 0);
     if (sumDebit !== sumCredit) { setDraftErr(`차변 합(${formatComma(sumDebit)})과 대변 합(${formatComma(sumCredit)})이 일치해야 해요.`); return; }
@@ -147,7 +154,10 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
                         {e.lines.map(l => (
                           <div key={l.id}>
                             {l.account?.name ?? "?"}{l.counterparty ? `(${l.counterparty.name})` : ""} —{" "}
-                            {l.debit_amount > 0 ? `차변 ${formatComma(l.debit_amount)}` : `대변 ${formatComma(l.credit_amount)}`}
+                            {/* 마이너스(차감·환입)는 빨간 글자 — 마이그 270 */}
+                            {l.debit_amount !== 0
+                              ? <>차변 <span className={l.debit_amount < 0 ? "text-red-700" : undefined}>{formatComma(l.debit_amount)}</span></>
+                              : <>대변 <span className={l.credit_amount < 0 ? "text-red-700" : undefined}>{formatComma(l.credit_amount)}</span></>}
                           </div>
                         ))}
                       </td>
@@ -205,12 +215,12 @@ export default function JournalPanel({ tenantId, fromIso, toIso, label }: { tena
                             />
                           </td>
                           <td className="px-1 py-1">
-                            <input value={formatComma(l.debit)} onChange={e => patchLine(i, { debit: parseDigits(e.target.value) })}
-                              className={styles.gridInput + " text-right"} placeholder="0" />
+                            <input value={formatComma(l.debit)} onChange={e => patchLine(i, { debit: parseSignedDigits(e.target.value) })}
+                              className={styles.gridInput + " text-right"} placeholder="0" title="마이너스는 앞에 - (예: -20000)" />
                           </td>
                           <td className="px-1 py-1">
-                            <input value={formatComma(l.credit)} onChange={e => patchLine(i, { credit: parseDigits(e.target.value) })}
-                              className={styles.gridInput + " text-right"} placeholder="0" />
+                            <input value={formatComma(l.credit)} onChange={e => patchLine(i, { credit: parseSignedDigits(e.target.value) })}
+                              className={styles.gridInput + " text-right"} placeholder="0" title="마이너스는 앞에 - (예: -20000)" />
                           </td>
                           <td className="px-1 py-1 text-center">
                             {draftLines.length > 2 && (
