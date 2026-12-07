@@ -6,8 +6,8 @@ const env = Object.fromEntries(fs.readFileSync(".env.local", "utf8").split(/\r?\
 const sb = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 async function all(table, sel, f) { let out = [], from = 0; for (;;) { let q = sb.from(table).select(sel).range(from, from + 999); if (f) q = f(q); const { data, error } = await q; if (error) throw new Error(table + ": " + error.message); out.push(...data); if (data.length < 1000) break; from += 1000; } return out; }
 
-const items = await all("purchase_order_items", "id,tenant_id,product_id,variant_label,received_quantity,shipped_quantity,returned_quantity,is_sample_request,counterparty_id,unit_price,quantity", q => q.order("id"));
-const stockOf = i => i.is_sample_request ? 0 : Math.max(0, (i.received_quantity ?? 0) + (i.returned_quantity ?? 0) - (i.shipped_quantity ?? 0));
+const items = await all("purchase_order_items", "id,tenant_id,product_id,variant_label,received_quantity,shipped_quantity,returned_quantity,removed_quantity,is_sample_request,counterparty_id,unit_price,quantity", q => q.order("id"));
+const stockOf = i => i.is_sample_request ? 0 : Math.max(0, (i.received_quantity ?? 0) + (i.returned_quantity ?? 0) - (i.shipped_quantity ?? 0) - (i.removed_quantity ?? 0));
 const itemStock = Object.fromEntries(items.map(i => [i.id, { stock: stockOf(i), cp: i.counterparty_id, price: i.unit_price, qty: i.quantity, recv: i.received_quantity ?? 0 }]));
 const skuStock = {};
 for (const i of items) { const k = `${i.product_id ?? "-"}|${(i.variant_label ?? "").trim()}`; skuStock[k] = (skuStock[k] ?? 0) + stockOf(i); }

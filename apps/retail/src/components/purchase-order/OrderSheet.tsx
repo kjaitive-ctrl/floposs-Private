@@ -411,6 +411,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   async function handleReceiveAll(item: OrderItem) {
     if (isFullyReceived(item)) {
       if ((item.shipped_quantity ?? 0) > 0) { setStatusErr("출고된 줄은 출고를 먼저 취소하세요"); return; }
+      if ((item.removed_quantity ?? 0) > 0) { setStatusErr("거래처 반품·재고 조정이 있는 줄은 그것부터 취소하세요 (출고·반품 화면)"); return; }
       if (!confirm("입고를 취소할까요? 입고 대기로 돌아갑니다.")) return;
       await saveStatus(item, { received_quantity: null });
       return;
@@ -462,7 +463,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const received = item.received_quantity ?? item.quantity;
     const ok = await saveStatus(item, receivePatch(item, received));
     if (!ok) return;
-    const rest = received + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0);
+    const rest = received + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0) - (item.removed_quantity ?? 0);
     if (rest > 0 && !(await shipLine(item, rest))) return;
     receiveMessage(item, received, true);
   }

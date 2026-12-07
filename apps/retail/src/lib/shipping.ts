@@ -15,8 +15,22 @@ export interface StockGroup {
   received: number;
   shipped: number;
   returned: number;
+  removed: number;        // 거래처반품·재고조정 (마이그 273)
   stock: number;
   claimable: number;      // 출고됐고 아직 반품·교환 접수 안 된 수량
+}
+
+// 거래처 반품은 그 거래처에서 산 줄에서만 빠져야 함 — 그룹 안 줄을 거래처(ID)별로 나눔
+export function itemsByCounterparty(g: StockGroup): { counterpartyId: string | null; name: string; items: OrderItem[]; stock: number }[] {
+  const map = new Map<string, { counterpartyId: string | null; name: string; items: OrderItem[]; stock: number }>();
+  for (const item of g.items) {
+    const key = item.counterparty_id ?? "-";
+    const cur = map.get(key) ?? { counterpartyId: item.counterparty_id ?? null, name: (item.supplier_name ?? "").trim() || "거래처 없음", items: [], stock: 0 };
+    cur.items.push(item);
+    cur.stock += stockOf(item);
+    map.set(key, cur);
+  }
+  return Array.from(map.values());
 }
 
 // SKU 가 있으면 SKU 로 묶음 (마이그 269). SKU 없는 옛 줄만 상품 + 옵션 글자로.
@@ -35,7 +49,7 @@ export function groupStock(items: OrderItem[], claimedByItem: Map<string, number
     const key = groupKey(item);
     const g = map.get(key) ?? {
       key, name: (item.product_name || item.wholesale_name || "(이름 없음)").trim(), wholesaleName: (item.wholesale_name ?? "").trim(),
-      option: (item.variant_label ?? "").trim(), suppliers: [], items: [], received: 0, shipped: 0, returned: 0, stock: 0, claimable: 0,
+      option: (item.variant_label ?? "").trim(), suppliers: [], items: [], received: 0, shipped: 0, returned: 0, removed: 0, stock: 0, claimable: 0,
     };
     const supplier = (item.supplier_name ?? "").trim();
     if (supplier && !g.suppliers.includes(supplier)) g.suppliers.push(supplier);
@@ -43,6 +57,7 @@ export function groupStock(items: OrderItem[], claimedByItem: Map<string, number
     g.received += item.received_quantity ?? 0;
     g.shipped += item.shipped_quantity ?? 0;
     g.returned += item.returned_quantity ?? 0;
+    g.removed += item.removed_quantity ?? 0;
     g.stock += stockOf(item);
     g.claimable += Math.max(0, (item.shipped_quantity ?? 0) - (claimedByItem.get(item.id) ?? 0));
     map.set(key, g);
@@ -106,4 +121,43 @@ export async function createClaim(itemIds: string[], type: "return" | "exchange"
 export async function updateClaim(claimId: string, action: "collect" | "uncollect" | "cancel"): Promise<string | null> {
   const { error } = await supabase.rpc("po_claim_update", { p_claim_id: claimId, p_action: action });
   return error?.message ?? null;
+}
+
+// ── 거래처 반품 · 재고 조정 기록 (마이그 273) ──
+export interface StockMoveRow {
+  id: string;
+  item_id: string;
+  kind: "supplier_return" | "adjust";
+  quantity: number;
+  status: "sent" | "done" | "rejected" | "active" | "cancelled";
+  expected_amount: number | null;
+  amount: number | null;
+  reason: string | null;
+  memo: string | null;
+  moved_at: string;
+  done_at: string | null;
+  closed_at: string | null;
+}
+
+export async function loadStockMoves(tenantId: string): Promise<{ list: StockMoveRow[]; error: string | null }> {
+  const { rows, error } = await fetchAllRows<StockMoveRow>(() => supabase.from("po_stock_moves")
+    .select("id, item_id, kind, quantity, status, expected_amount, amount, reason, memo, moved_at, done_at, closed_at")
+    .eq("tenant_id", tenantId)
+    .order("moved_at", { ascending: false }).order("id"));
+  return { list: rows, error };
+}
+
+// 거래처별 예치금 잔액 — DB 뷰가 계산 (counterparty_deposit_balance)
+export async function loadDepositBalances(tenantId: string): Promise<{ list: { counterparty_id: string; name: string; balance: number }[]; error: string | null }> {
+  const { data, error } = await supabase.from("counterparty_deposit_balance")
+    .select("counterparty_id, balance")
+    .eq("tenant_id", tenantId).neq("balance", 0);
+  if (error) return { list: [], error: error.message };
+  const rows = (data ?? []) as { counterparty_id: string; balance: number }[];
+  if (rows.length === 0) return { list: [], error: null };
+  const { data: cps } = await supabase.from("counterparties").select("id, name").in("id", rows.map(r => r.counterparty_id));
+  const names = new Map((cps ?? []).map(c => [c.id as string, c.name as string]));
+  const list = rows.map(r => ({ counterparty_id: r.counterparty_id, name: names.get(r.counterparty_id) ?? "(거래처)", balance: Number(r.balance) }))
+    .sort((a, b) => b.balance - a.balance);
+  return { list, error: null };
 }

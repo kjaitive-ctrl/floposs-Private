@@ -83,6 +83,8 @@ export interface OrderItem {
   shipped_at?: string | null;
   // 마이그 249 — 고객 반품·교환 수거완료 누적 (보유에 +)
   returned_quantity?: number | null;
+  // 마이그 273 — 거래처반품(보냄·처리완료) + 재고조정 누적 (보유에서 −)
+  removed_quantity?: number | null;
   // 마이그 242 — 스타일링에서 온 샘플요청 줄. 입고 시 샘플 탭 상품(sample_product_id) 생성.
   is_sample_request?: boolean;
   styling_cell_id?: string | null;
@@ -95,12 +97,32 @@ export interface OrderItem {
   zigzag_source?: unknown;
 }
 
-// 보유 = 입고 + 반품·교환 수거완료 − 출고. 입고를 안 적은 줄은 0.
-// 마이그 249: 고객 반품·교환 수거완료분은 returned_quantity 로 (DB 함수 po_stock 과 같은 식).
+// 보유 = 입고 + 고객 반품·교환 수거완료 − 출고 − 거래처반품·조정. 입고를 안 적은 줄은 0.
+// DB 함수 po_stock(마이그 273) · 뷰 po_sku_stock 과 같은 식.
 // 샘플요청 줄은 빌린 물건이라 보유재고가 아님 (반납은 샘플 탭). 샘결(구매 전환)은 나중에.
 export function stockOf(item: OrderItem): number {
   if (item.is_sample_request) return 0;
-  return Math.max(0, (item.received_quantity ?? 0) + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0));
+  return Math.max(0, (item.received_quantity ?? 0) + (item.returned_quantity ?? 0)
+    - (item.shipped_quantity ?? 0) - (item.removed_quantity ?? 0));
+}
+
+// ── 거래처 반품 · 재고 조정 (마이그 273) — 수량 변경은 DB 함수만 ──
+export async function moveStock(
+  itemIds: string[], quantity: number, kind: "supplier_return" | "adjust", reason?: string, memo?: string
+): Promise<string | null> {
+  const { error } = await supabase.rpc("po_stock_move", {
+    p_item_ids: itemIds, p_quantity: quantity, p_kind: kind, p_reason: reason ?? null, p_memo: memo ?? null,
+  });
+  return error?.message ?? null;
+}
+
+export async function updateStockMove(
+  moveId: string, action: "done" | "undone" | "rejected" | "cancel", amount?: number, memo?: string
+): Promise<string | null> {
+  const { error } = await supabase.rpc("po_stock_move_update", {
+    p_move_id: moveId, p_action: action, p_amount: amount ?? null, p_memo: memo ?? null,
+  });
+  return error?.message ?? null;
 }
 
 // ── 출고·고객 반품 (마이그 249) — 수량 변경은 DB 함수만 (기록 표와 같이 바뀜) ──
