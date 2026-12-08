@@ -361,18 +361,19 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
       : (item.memo || item.counterparty_id || item.account_id) ? "sales" : "other_in";
     return groupList.find(g => g.system_key === key)?.id ?? groupList.find(g => g.direction === item.direction)!.id;
   }, [groupList]);
-  const itemsOfGroup = (g: CashGroup) => {
+  const itemsOfGroup = useCallback((g: CashGroup) => {
     const rows = items.filter(i => i.direction === g.direction && groupIdOf(i) === g.id);
     return g.system_key === "purchase"
       ? rows.sort((a, b) => (a.counterparty?.name ?? "").localeCompare(b.counterparty?.name ?? "", "ko"))
       : rows;
-  };
+  }, [items, groupIdOf]);
 
   // 화면에 보이는 순서(입금 묶음들 → 출금 묶음들, 펼친 것만)와 반드시 일치해야 위/아래 화살표가 맞는 행으로 감.
+  // 줄 순서도 화면과 같은 itemsOfGroup (상품매입 = 거래처 이름순) — 만든 순서로 돌면 Enter 가 뒤죽박죽 감
   const navRows = useMemo(() => (["in", "out"] as const).flatMap(dir =>
     groupList.filter(g => g.direction === dir && (groupOpen[g.id] ?? g.system_key !== "purchase"))
-      .flatMap(g => items.filter(i => i.direction === dir && groupIdOf(i) === g.id))
-  ).map(i => ({ _key: i.id })), [items, groupList, groupOpen, groupIdOf]);
+      .flatMap(g => itemsOfGroup(g))
+  ).map(i => ({ _key: i.id })), [groupList, groupOpen, itemsOfGroup]);
   const rowsRefForNav = useRef(navRows);
   useEffect(() => { rowsRefForNav.current = navRows; }, [navRows]);
   const handleNav = useCellNavigation({ rowsRef: rowsRefForNav, cellIdPrefix: "cmcell" });
