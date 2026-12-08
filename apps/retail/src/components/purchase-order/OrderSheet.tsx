@@ -441,8 +441,24 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     patchLocal(item.id, { held_at: null, held_reason: null });
   }
 
-  function handleQuantityBlur(item: OrderItem) {
-    updateOrderItem(item.id, { quantity: item.quantity ?? 0 });
+  // 수량 저장 — 입고·재주문·주문 안 함 합보다 작게는 못 줄임 (DB 도 막음, 마이그 282). 실패하면 되돌리고 알려줌.
+  const qtyAtFocus = useRef<number | null>(null);
+  async function handleQuantityBlur(item: OrderItem) {
+    const qty = item.quantity ?? 0;
+    const before = qtyAtFocus.current;
+    qtyAtFocus.current = null;
+    if (before !== null && before === qty) return;
+    const used = (item.received_quantity ?? 0) + (item.reordered_quantity ?? 0) + (item.skipped_quantity ?? 0);
+    if (qty < used) {
+      if (before !== null) patchLocal(item.id, { quantity: before });
+      setStatusErr(`수량은 입고·재주문·주문 안 함 합계(${used}장)보다 작을 수 없습니다`);
+      return;
+    }
+    const error = await updateOrderItem(item.id, { quantity: qty });
+    if (error) {
+      if (before !== null) patchLocal(item.id, { quantity: before });
+      setStatusErr(`수량 저장 실패: ${error}`);
+    }
   }
 
   // 거래처 칸 후보 = 회계 거래처 목록 (고르면 그 ID 로 저장). 상품 없는 줄에서만 씀.
@@ -816,7 +832,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className={ws.td}>
           <input value={formatComma(item.quantity ?? "")} placeholder="0" inputMode="numeric"
-            onFocus={e => e.target.select()}
+            onFocus={e => { qtyAtFocus.current = item.quantity ?? 0; e.target.select(); }}
             onChange={e => patchLocal(item.id, { quantity: Number(parseDigits(e.target.value) || "0") })}
             onKeyDown={blurOnEnter}
             onBlur={() => handleQuantityBlur(item)}

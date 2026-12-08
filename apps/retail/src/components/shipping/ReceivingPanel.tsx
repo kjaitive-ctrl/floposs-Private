@@ -192,7 +192,8 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
 
   // ── 남은 수량 처리 ──
   function reorder(rows: OrderItem[], label: string) {
-    const targets = rows.filter(i => remainingOf(i) > 0 && i.held_reason !== "sold_out");
+    // 미송 줄은 선결제가 걸려 있어 [미송 취소] 먼저 (마이그 282 가 막음) — 묶음 재주문에서 뺌
+    const targets = rows.filter(i => remainingOf(i) > 0 && !i.held_reason);
     if (targets.length === 0) return;
     const qty = targets.reduce((a, i) => a + remainingOf(i), 0);
     if (targets.length > 1 && !confirm(`${label} 남은 ${targets.length}줄 ${qty}장을 오늘 주문으로 재주문할까요?`)) return;
@@ -307,15 +308,23 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
         <td className={ws.td}>
           {rest > 0 && !isSoldOut ? (
             <div className="flex flex-wrap gap-1">
-              <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item))}
-                title="남은 수량을 오늘 주문서에 새 줄로 (오늘 밤 이미지 복사에 포함)" className={ws.btn + tone.normal}>재주문</button>
-              <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
-                title={isMisong ? "미송 취소 — 결제 전이면 칸에서 빠지고, 결제 끝났으면 예치금으로" : "먼저 결제하고 기다림 — 결제일 상품매입 칸에 더해짐"}
-                className={ws.btn + (isMisong ? tone.sponsor : tone.off)}>{isMisong ? "미송 취소" : "미송"}</button>
-              <button type="button" disabled={busy} onClick={() => skip(item)}
-                title="고객 취소 등으로 더 기다리지 않음 — 기록만 남음" className={ws.btn + tone.off}>주문 안 함</button>
-              <button type="button" disabled={busy} onClick={() => setSoldOutFor(item)}
-                title="거래처 품절 — 이 줄 끝내고 상품·컬러 품절 처리" className={ws.btn + tone.off}>품절</button>
+              {isMisong ? (
+                // 미송 중엔 선결제가 걸려 있어 재주문·주문 안 함·품절 대신 [미송 취소] 먼저 (마이그 282)
+                <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
+                  title="거래처가 미송을 취소함 — 결제 전이면 칸에서 빠지고, 결제 끝났으면 예치금으로. 그 뒤 재주문·주문 안 함·품절"
+                  className={ws.btn + tone.sponsor}>미송 취소</button>
+              ) : (
+                <>
+                  <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item))}
+                    title="남은 수량을 오늘 주문서에 새 줄로 (오늘 밤 이미지 복사에 포함)" className={ws.btn + tone.normal}>재주문</button>
+                  <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
+                    title="먼저 결제하고 기다림 — 결제일 상품매입 칸에 더해짐" className={ws.btn + tone.off}>미송</button>
+                  <button type="button" disabled={busy} onClick={() => skip(item)}
+                    title="고객 취소 등으로 더 기다리지 않음 — 기록만 남음" className={ws.btn + tone.off}>주문 안 함</button>
+                  <button type="button" disabled={busy} onClick={() => setSoldOutFor(item)}
+                    title="거래처 품절 — 이 줄 끝내고 상품·컬러 품절 처리" className={ws.btn + tone.off}>품절</button>
+                </>
+              )}
             </div>
           ) : (
             <span className={ws.sub}>{notes || ""}</span>
@@ -361,8 +370,10 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
               <>
                 <button type="button" disabled={busy} onClick={() => receiveAll(rows, `${label} ${supplier}`)}
                   title="영수증에 다 있을 때 — 남은 줄 전부 입고" className={ws.btn + tone.normal}>전부 입고</button>
-                <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`)}
-                  title="안 들어온 것 그대로 다시 주문 — 오늘 주문서에 새 줄로" className={ws.btn + tone.off}>남은 것 전부 재주문</button>
+                {openRows.some(i => !i.held_reason) && (
+                  <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`)}
+                    title="안 들어온 것 그대로 다시 주문 — 오늘 주문서에 새 줄로 (미송 줄은 빼고)" className={ws.btn + tone.off}>남은 것 전부 재주문</button>
+                )}
               </>
             )}
           </div>
