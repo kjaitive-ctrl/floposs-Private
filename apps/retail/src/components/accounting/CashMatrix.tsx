@@ -535,6 +535,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     const key = `${itemId}:${d}`;
     const expected = calc.get(key) ?? 0;
     const actual = Number(cellValues[key] || 0);
+    // 빈 칸(다른 날로 옮겨서 비운 칸)은 표시 안 함 — 금액 있는 칸만 주황
+    if (actual === 0) return null;
     return expected === actual ? null : expected;
   }
   const purchaseDayHasDiff = (d: number) => purchaseItems.some(i => purchaseDiff(i.id, d) !== null);
