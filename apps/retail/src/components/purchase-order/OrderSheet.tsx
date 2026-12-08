@@ -5,8 +5,9 @@
 // 거래처별로 묶어서 보여줌 — [이미지 복사]로 그 거래처 발주서를 카톡 등으로 수동 전송하는
 // 용도(정식 발주 제출(order_notes)과는 별개, 가벼운 개인 시트). 마이그 231.
 // 등록은 샘플 등록처럼 맨 위 입력 줄에서 — Enter 로 저장하면 거래처 묶음으로 들어가고 다시 입력 줄로.
-// 줄마다 메모·보류·입고 — 표에서만 관리하고 이미지에는 나가지 않음. 보류·미입고 줄은 이미지에서 뺌.
-// 출고·협찬·고객 반품·교환은 출고·반품 화면(/shipping, 마이그 249). 여기 [즉시출고]도 같은 출고 기록을 남김.
+// 줄마다 메모·보류·주문 안 함·품절 — 표에서만 관리하고 이미지에는 나가지 않음. 보류·품절 줄은 이미지에서 뺌.
+// 주문은 일회성(12-08 사장 결정, 마이그 277): 입고·남은 수량 처리(재주문·미송·주문 안 함)·출고는 입고·출고 화면(/shipping).
+// 재주문 줄은 입고 화면에서 [재주문]을 누르면 오늘 날짜 새 줄로 들어옴 — 여기선 다른 줄과 똑같이 주문.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
@@ -20,10 +21,11 @@ import ZigzagImportModal from "@/components/purchase-order/ZigzagImportModal";
 import { rememberZigzagNo } from "@/lib/zigzagImport";
 import { loadCounterparties } from "@/lib/accounting";
 
+import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
 import {
-  type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, shipItems, cancelShipment,
-  loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem, moveOrderItemToToday,
-  type SoldOutScope, markSoldOut, releaseSoldOut, restockProduct,
+  type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem,
+  loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem,
+  releaseSoldOut, restockProduct,
 } from "@/lib/purchaseOrder";
 import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
@@ -44,43 +46,9 @@ function hasContent(item: OrderItem) {
     || item.supplier_name?.trim() || item.variant_label?.trim() || item.quantity);
 }
 
-// 이미지로 거래처에 보낼 수 있는 줄.
+// 이미지로 거래처에 보낼 수 있는 줄 (주문 − 주문 안 함 > 0, 보류·품절·미송 아님).
 function isOrderable(item: OrderItem) {
-  return item.quantity > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at;
-}
-
-// 주문수량만큼 다 들어온 줄 — [전체입고] 버튼이 "입고완료"로 바뀜.
-function isFullyReceived(item: OrderItem) {
-  return item.quantity > 0 && (item.received_quantity ?? 0) >= item.quantity;
-}
-
-// 들어온 걸 다 내보낸 줄 — [즉시출고] 버튼이 "출고됨"으로 바뀜.
-function isShippedOut(item: OrderItem) {
-  return (item.shipped_quantity ?? 0) > 0 && stockOf(item) === 0;
-}
-
-// 입고 대기 한 날짜의 줄들 → 거래처별 묶음. 거래처는 가나다(미지정 맨 뒤),
-// 거래처 안에서는 같은 상품끼리 붙임 — 상품 순서는 그 상품을 처음 적은 순서, 상품 안은 적은 순서.
-function groupWaitingRows(rows: OrderItem[]): [string, OrderItem[]][] {
-  const bySupplier = new Map<string, OrderItem[]>();
-  for (const item of rows) {
-    const key = (item.supplier_name || "").trim() || "미지정";
-    if (!bySupplier.has(key)) bySupplier.set(key, []);
-    bySupplier.get(key)!.push(item);
-  }
-  const productKey = (i: OrderItem) =>
-    i.product_id ?? `name:${(i.wholesale_name || i.product_name || "").trim()}`;
-  const order = (a: OrderItem, b: OrderItem) =>
-    ((a.sort_order ?? 0) - (b.sort_order ?? 0)) || a.created_at.localeCompare(b.created_at);
-  return Array.from(bySupplier.entries())
-    .sort(([a], [b]) => (a === "미지정" ? 1 : 0) - (b === "미지정" ? 1 : 0) || a.localeCompare(b, "ko"))
-    .map(([supplier, list]) => {
-      const sorted = [...list].sort(order);
-      const first = new Map<string, number>();
-      sorted.forEach((item, idx) => { if (!first.has(productKey(item))) first.set(productKey(item), idx); });
-      sorted.sort((a, b) => (first.get(productKey(a))! - first.get(productKey(b))!) || order(a, b));
-      return [supplier, sorted];
-    });
+  return orderedQtyOf(item) > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at;
 }
 
 function formatDateLabel(date: string) {
@@ -332,11 +300,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   }
 
   async function handleDelete(item: OrderItem) {
-    if (!confirm(`"${item.product_name || "(이름 없음)"}" 행을 지울까요?`)) return;
+    const ask = item.reorder_of
+      ? `재주문 줄 "${item.product_name || "(이름 없음)"}"을 지울까요? 원래 주문의 남은 ${item.quantity}장은 입고·출고 화면 "처리 필요"로 돌아갑니다.`
+      : `"${item.product_name || "(이름 없음)"}" 행을 지울까요?`;
+    if (!confirm(ask)) return;
     setStatusErr(null);
     const error = await deleteOrderItem(item.id);
     if (error) { setStatusErr(`삭제 실패: ${error}`); return; }
-    setItems(prev => prev.filter(i => i.id !== item.id));
+    const parentId = item.reorder_of;
+    setItems(prev => prev.filter(i => i.id !== item.id).map(i => i.id === parentId
+      ? { ...i, reordered_quantity: Math.max(0, (i.reordered_quantity ?? 0) - item.quantity) } : i));
   }
 
   // 끌어다 놓은 순서 저장 — 묶음 안 줄들이 원래 갖던 sort_order 값들을 새 순서대로 다시 나눠 줌
@@ -364,27 +337,47 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     if (failed) { setStatusErr(`순서 저장 실패: ${failed.error!.message}`); loadAll(); }
   }
 
-  // 넘어온 보류 줄을 오늘 주문으로 — 보류가 풀리고 오늘 날짜의 거래처 묶음으로 들어가 이미지 복사에 포함됨.
-  // 일부만 입고된 줄은 남은 수량만 오늘 새 줄로 나뉨(원래 줄은 입고수량으로 닫힘) — DB 함수 po_move_to_today.
-  async function handleMoveToToday(item: OrderItem) {
+  // 넘어온 보류 줄(아직 안 보낸 줄)을 오늘 주문으로 — 주문일을 오늘로 바꾸고 보류를 풂.
+  // 오늘 거래처 묶음에 들어가 이미지 복사에 포함됨.
+  async function handleUnholdToToday(item: OrderItem) {
     setStatusErr(null);
-    const { result, error } = await moveOrderItemToToday(item.id);
-    if (error || !result) { setStatusErr(`오늘로 옮기기 실패: ${error ?? "알 수 없는 오류"}`); return; }
-    const name = item.product_name || item.wholesale_name || "(이름 없음)";
-    if (result.split) {
-      const { data: added, error: loadErr } = await supabase.from("purchase_order_items")
-        .select("*").eq("id", result.item_id).single();
-      patchLocal(item.id, { quantity: result.kept_quantity ?? item.quantity, held_at: null, held_reason: null });
-      if (loadErr || !added) { loadAll(); }
-      else setItems(prev => [...prev, added as OrderItem]);
-      setDraftMsg({ text: `남은 ${result.moved_quantity}장만 오늘 주문으로: ${name} (${kstMonthDay(item.created_at)} 주문분은 ${result.kept_quantity}장으로 마감)` });
-    } else {
-      patchLocal(item.id, { created_at: result.created_at, held_at: null, held_reason: null });
-      setDraftMsg({ text: `오늘 주문으로 옮김: ${name} (${kstMonthDay(item.created_at)} 주문분)` });
-    }
-    const movedDate = kstDate(result.created_at);
+    const now = new Date().toISOString();
+    const { error } = await supabase.from("purchase_order_items")
+      .update({ created_at: now, held_at: null, held_reason: null, updated_at: now }).eq("id", item.id);
+    if (error) { setStatusErr(`오늘로 옮기기 실패: ${error.message}`); return; }
+    patchLocal(item.id, { created_at: now, held_at: null, held_reason: null });
+    setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)}에 보류한 줄)` });
+    const movedDate = kstDate(now);
     setToday(movedDate);
     setSelectedDate(movedDate);
+  }
+
+  // [주문 안 함] — 고객 취소 등으로 거래처에 안 보냄. 기록은 남고 이미지에서 빠짐 (마이그 277).
+  // 이미 주문 안 함이 있는 줄에서 누르면 되돌리기.
+  async function handleSkip(item: OrderItem) {
+    setStatusErr(null);
+    const name = item.product_name || item.wholesale_name || "(이름 없음)";
+    const skipped = item.skipped_quantity ?? 0;
+    if (skipped > 0) {
+      if (!confirm(`${name} — 주문 안 함 ${skipped}장을 되돌릴까요?`)) return;
+      const error = await skipItem(item.id, 0);
+      if (error) { setStatusErr(`되돌리기 실패: ${error}`); return; }
+      patchLocal(item.id, { skipped_quantity: 0 });
+      return;
+    }
+    const rest = remainingOf(item);
+    if (rest <= 0) return;
+    let qty = rest;
+    if (rest > 1) {
+      const input = prompt(`${name} — 몇 장을 주문 안 할까요? (남은 ${rest}장)`, String(rest));
+      if (input === null) return;
+      qty = Number(parseDigits(input) || "0");
+      if (qty <= 0 || qty > rest) { setStatusErr(`1~${rest}장 사이로 적어 주세요`); return; }
+    }
+    const error = await skipItem(item.id, qty);
+    if (error) { setStatusErr(`주문 안 함 실패: ${error}`); return; }
+    patchLocal(item.id, { skipped_quantity: skipped + qty });
+    setDraftMsg({ text: `주문 안 함: ${name} ${qty}장${qty < rest ? ` (나머지 ${rest - qty}장은 주문)` : ""}` });
   }
 
   // 반품·교환·수거·메모·보류 저장 — 실패하면 화면을 되돌리고 알려줌.
@@ -403,179 +396,25 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     return true;
   }
 
-  // 스타일링에서 온 샘플요청 줄 — 입고되면(입고수량 > 0) 샘플 탭에 상품으로 등록 (DB 함수 po_receive_sample, 마이그 242).
-  // 이미 등록된 줄은 다시 만들지 않음.
-  async function registerSampleIfReceived(item: OrderItem, received: number | null) {
-    if (!item.is_sample_request || item.sample_product_id || !received || received <= 0) return;
-    const { data, error } = await supabase.rpc("po_receive_sample", { p_item_id: item.id });
-    if (error) { setStatusErr(`샘플 탭 등록 실패: ${error.message}`); return; }
-    const res = data as { product_id: string; product_code: string; already: boolean };
-    patchLocal(item.id, { sample_product_id: res.product_id, product_id: item.product_id ?? res.product_id });
-    setDraftMsg({ text: `샘플 탭에 등록됨: ${res.product_code} ${item.product_name || item.wholesale_name || ""}` });
-  }
-
   // 결제방식 — 기본 이체, 누르면 현금 ↔ 이체 (마이그 243)
   function togglePayment(item: OrderItem) {
     saveStatus(item, { payment_method: item.payment_method === "cash" ? "transfer" : "cash" });
   }
 
-  // 보류(아직 주문 안 함)·미입고(주문했는데 안 들어옴) — 같은 버튼을 다시 누르면 해제.
-  // 둘 다 held_at 을 써서 다음 날짜부터 맨 위에 계속 보임.
-  function toggleHold(item: OrderItem, reason: "not_received" | null) {
-    const active = !!item.held_at && (item.held_reason ?? null) === reason;
-    saveStatus(item, active
-      ? { held_at: null, held_reason: null }
-      : { held_at: item.held_at ?? new Date().toISOString(), held_reason: reason });
+  // 보류(아직 주문 안 함) — 다시 누르면 해제. 해제할 때까지 다음 날짜에도 "넘어온 보류"로 보임.
+  function toggleHold(item: OrderItem) {
+    const active = !!item.held_at && !item.held_reason;
+    saveStatus(item, active ? { held_at: null, held_reason: null } : { held_at: new Date().toISOString(), held_reason: null });
   }
 
-  // ── 거래처 품절 (마이그 274) ──
-  // [품절] → 범위 고르는 창: 이 줄만 / 이 컬러 품절 / 상품 전체 품절. 품절 줄 = 끝난 줄(입고 대기·이미지에서 빠짐).
+  // ── 거래처 품절 (마이그 274) — 창은 SoldOutDialog (입고 화면과 공용) ──
   const [soldOutFor, setSoldOutFor] = useState<OrderItem | null>(null);
-  const [soldOutWaiting, setSoldOutWaiting] = useState(true);
-  const [soldOutBusy, setSoldOutBusy] = useState(false);
-
-  // 같은 범위의 다른 입고 대기 줄 수 (DB 함수와 같은 조건)
-  function waitingInScope(item: OrderItem, scope: SoldOutScope): number {
-    const product = products.find(p => p.id === item.product_id);
-    const color = product?.variants.find(v => v.id === item.variant_id)?.color ?? null;
-    const colorSkus = new Set((product?.variants ?? []).filter(v => (v.color ?? null) === color).map(v => v.id));
-    return items.filter(i => {
-      if (i.id === item.id || i.quantity <= (i.received_quantity ?? 0)) return false;
-      if (i.held_reason === "sold_out" || (i.held_at && !i.held_reason)) return false;
-      if (scope === "line") return !!item.variant_id && i.variant_id === item.variant_id;
-      if (scope === "color") return !!item.variant_id && !!i.variant_id && colorSkus.has(i.variant_id);
-      return !!item.product_id && i.product_id === item.product_id;
-    }).length;
-  }
-
-  async function handleSoldOut(item: OrderItem, scope: SoldOutScope) {
-    setSoldOutBusy(true);
-    setStatusErr(null);
-    const res = await markSoldOut(item.id, scope, soldOutWaiting);
-    setSoldOutBusy(false);
-    if (res.error) { setStatusErr(`품절 처리 실패: ${res.error}`); return; }
-    setSoldOutFor(null);
-    const now = new Date().toISOString();
-    const ids = new Set(res.lineIds);
-    setItems(prev => prev.map(i => ids.has(i.id) ? { ...i, held_at: i.held_at ?? now, held_reason: "sold_out" } : i));
-    if (scope !== "line" && item.product_id) {
-      setProducts(prev => prev.map(p => {
-        if (p.id !== item.product_id) return p;
-        if (scope === "product") return { ...p, sold_out: true };
-        const color = p.variants.find(v => v.id === item.variant_id)?.color ?? null;
-        return { ...p, variants: p.variants.map(v => (v.color ?? null) === color ? { ...v, sold_out: true } : v) };
-      }));
-    }
-    const name = item.product_name || item.wholesale_name || "(이름 없음)";
-    const scopeText = scope === "product" ? " · 상품 전체 품절" : scope === "color" ? ` · 컬러 품절(옵션 ${res.skusMarked}개)` : "";
-    const zigzag = res.zigzagOrderNos.length > 0 ? ` · 지그재그 주문 품절취소 필요: ${res.zigzagOrderNos.join(", ")}` : "";
-    setDraftMsg({ text: `품절: ${name} — ${res.lineIds.length}줄${scopeText}${zigzag}` });
-  }
 
   async function handleReleaseSoldOut(item: OrderItem) {
     if (!confirm("이 줄의 품절 표시를 풀까요? (상품·컬러 품절은 그대로 — 다시 주문할 때 고르면 해제를 물어봅니다)")) return;
     const error = await releaseSoldOut(item.id);
     if (error) { setStatusErr(`품절 해제 실패: ${error}`); return; }
     patchLocal(item.id, { held_at: null, held_reason: null });
-  }
-
-  // 입고수량에 맞춰 미입고를 자동으로 — 주문보다 적게 들어오면 미입고(다음 날짜로 넘어감),
-  // 다 들어오면 해제. 입고를 비우면 손대지 않음.
-  function receivePatch(item: OrderItem, received: number | null): OrderItemPatch {
-    if (received === null) return { received_quantity: null };
-    // 품절 줄은 끝난 줄 — 들어온 수량만 고치고 품절 표시는 그대로
-    if (item.held_reason === "sold_out") return { received_quantity: received };
-    if (received < item.quantity) {
-      return { received_quantity: received, held_at: item.held_at ?? new Date().toISOString(), held_reason: "not_received" };
-    }
-    if (item.held_reason === "not_received") return { received_quantity: received, held_at: null, held_reason: null };
-    return { received_quantity: received };
-  }
-
-  function receiveMessage(item: OrderItem, received: number | null, shipped: boolean) {
-    const name = item.product_name || item.wholesale_name || "(이름 없음)";
-    if (received === null) return;
-    if (item.held_reason === "sold_out") {
-      setDraftMsg({ text: `${shipped ? "출고" : "입고"} ${received}장 (품절 줄 — 나머지는 안 들어옴): ${name}` });
-    } else if (received < item.quantity) {
-      setDraftMsg({ text: `${shipped ? "출고" : "입고"} ${received}장 — 미입고 ${item.quantity - received}장은 입고 대기로 남습니다: ${name}` });
-    } else if (item.held_reason === "not_received") {
-      setDraftMsg({ text: `입고 완료 — 미입고 해제${shipped ? " · 출고" : ""}: ${name}` });
-    } else if (shipped) {
-      setDraftMsg({ text: `출고: ${name} ${received}장` });
-    }
-  }
-
-  // [전체입고] — 주문수량 전부 입고. 이미 다 들어온 줄에서 누르면 입고 취소(출고된 줄은 출고부터 취소).
-  async function handleReceiveAll(item: OrderItem) {
-    if (isFullyReceived(item)) {
-      if ((item.shipped_quantity ?? 0) > 0) { setStatusErr("출고된 줄은 출고를 먼저 취소하세요"); return; }
-      if ((item.removed_quantity ?? 0) > 0) { setStatusErr("거래처 반품·재고 조정이 있는 줄은 그것부터 취소하세요 (출고·반품 화면)"); return; }
-      if (!confirm("입고를 취소할까요? 입고 대기로 돌아갑니다.")) return;
-      await saveStatus(item, { received_quantity: null });
-      return;
-    }
-    const ok = await saveStatus(item, receivePatch(item, item.quantity));
-    if (ok) await registerSampleIfReceived(item, item.quantity);
-  }
-
-  // 입고 대기 [이 날짜 전부 입고]·[이 거래처 전부 입고] — 남은 줄을 주문수량대로.
-  async function handleReceiveDate(date: string, rows: OrderItem[], supplier?: string) {
-    const what = `${formatDateLabel(date)} 주문${supplier ? ` ${supplier}` : ""}`;
-    if (!confirm(`${what} ${rows.length}줄을 전부 입고 처리할까요?`)) return;
-    let failed = 0;
-    for (const item of rows) {
-      const ok = await saveStatus(item, receivePatch(item, item.quantity));
-      if (ok) await registerSampleIfReceived(item, item.quantity);
-      else failed += 1;
-    }
-    setDraftMsg(failed
-      ? { text: `${rows.length - failed}줄 입고, ${failed}줄 실패`, error: true }
-      : { text: `${what} ${rows.length}줄 전부 입고` });
-  }
-
-  async function handleReceivedBlur(item: OrderItem) {
-    const received = item.received_quantity ?? null;
-    const ok = await saveStatus(item, receivePatch(item, received));
-    receiveMessage(item, received, false);
-    if (ok) await registerSampleIfReceived(item, received);
-  }
-
-  // 출고는 DB 함수(po_ship)로 — 출고 기록(날짜·수량·판매/협찬)이 같이 남음. 마이그 249.
-  async function shipLine(item: OrderItem, quantity: number) {
-    const error = await shipItems([item.id], quantity);
-    if (error) { setStatusErr(`출고 실패: ${error}`); return false; }
-    patchLocal(item.id, { shipped_quantity: (item.shipped_quantity ?? 0) + quantity, shipped_at: new Date().toISOString() });
-    return true;
-  }
-
-  // [즉시출고] — 입고 칸을 비워 두면 주문수량 전부 들어온 걸로 보고, 들어온 만큼 바로 출고(보유 0).
-  // 이미 다 출고된 줄에서 누르면 그 줄의 출고 전부 취소.
-  async function handleShipNow(item: OrderItem) {
-    setStatusErr(null);
-    if (isShippedOut(item)) {
-      if (!confirm("이 줄의 출고를 전부 취소할까요? 보유로 돌아갑니다.")) return;
-      const error = await cancelShipment({ itemId: item.id });
-      if (error) { setStatusErr(`출고 취소 실패: ${error}`); return; }
-      patchLocal(item.id, { shipped_quantity: 0, shipped_at: null });
-      return;
-    }
-    const received = item.received_quantity ?? item.quantity;
-    const ok = await saveStatus(item, receivePatch(item, received));
-    if (!ok) return;
-    const rest = received + (item.returned_quantity ?? 0) - (item.shipped_quantity ?? 0) - (item.removed_quantity ?? 0);
-    if (rest > 0 && !(await shipLine(item, rest))) return;
-    receiveMessage(item, received, true);
-  }
-
-  // 일부 출고된 줄의 [남은 N장 출고] — 보유로 남은 것만 추가 출고.
-  async function handleShipRest(item: OrderItem) {
-    const rest = stockOf(item);
-    if (rest <= 0) return;
-    setStatusErr(null);
-    if (await shipLine(item, rest)) {
-      setDraftMsg({ text: `출고: ${item.product_name || item.wholesale_name || "(이름 없음)"} 남은 ${rest}장` });
-    }
   }
 
   function handleQuantityBlur(item: OrderItem) {
@@ -623,28 +462,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       && kstDate(item.held_at) <= selectedDate),
     [items, selectedDate]
   );
-  // 입고 대기 — 이전 날짜 주문 중 아직 다 안 들어온 줄. ◀ 로 주문일을 찾아가지 않고 여기서 입고.
-  // 주문일별로 묶고, 입고를 한 번이라도 적었거나 [미입고] 표시한 날짜만 처음부터 펼침.
-  const waitingByDate = useMemo(() => {
-    const map = new Map<string, OrderItem[]>();
-    for (const item of items) {
-      const date = kstDate(item.created_at);
-      if (date >= selectedDate || item.quantity <= 0 || (item.held_at && !item.held_reason)) continue;
-      if (item.held_reason === "sold_out") continue; // 거래처 품절 = 끝난 줄
-      if ((item.received_quantity ?? 0) >= item.quantity) continue;
-      if (!map.has(date)) map.set(date, []);
-      map.get(date)!.push(item);
-    }
-    // 날짜 안에서 거래처(가나다, 미지정은 맨 뒤) → 같은 상품끼리 모아서(상품은 처음 적은 순서) — 영수증과 대조하기 쉽게
-    return Array.from(map.entries())
-      .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([date, rows]) => [date, groupWaitingRows(rows)] as const);
-  }, [items, selectedDate]);
-  const waitingCount = waitingByDate.reduce((sum, [, sups]) => sum + sups.reduce((s, [, rows]) => s + rows.length, 0), 0);
-  const [waitOpen, setWaitOpen] = useState<Record<string, boolean>>({});
-  function isWaitOpen(date: string, rows: OrderItem[]) {
-    return waitOpen[date] ?? rows.some(i => i.received_quantity != null || i.held_reason === "not_received");
-  }
+  // 입고 화면 "처리 필요" 줄 수 (지난 날짜 주문 중 남은 수량을 아직 처리 안 한 줄) — 위쪽 바 안내용
+  const pendingCount = useMemo(() => {
+    const t = todayKst();
+    return items.filter(i => kstDate(i.created_at) < t && remainingOf(i) > 0 && !i.held_at).length;
+  }, [items]);
   const groups = useMemo(() => {
     const map = new Map<string, OrderItem[]>();
     for (const item of dayItems) {
@@ -675,7 +497,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       option: variant ? [variant.color, variant.option3].filter(Boolean).join(" / ") : label,
       size: variant?.size ?? "",
       supplier: item.supplier_name ?? "",
-      quantity: item.quantity,
+      quantity: orderedQtyOf(item),
       sample: !!item.is_sample_request,
     };
   }
@@ -684,7 +506,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   async function handleCopyImage(supplier: string, rows: OrderItem[]) {
     const targets = rows.filter(isOrderable);
     if (targets.length === 0) return;
-    const excluded = rows.filter(i => i.held_at).length;
+    const excluded = rows.filter(i => i.held_at || (orderedQtyOf(i) === 0 && i.quantity > 0)).length;
     const store = storeName || companyName;
     const company = companyName.replace(/^\(주\)\s*/, "주식회사 ");
     const image = renderOrderImage(`${store}/주문`, store === companyName ? "" : `(${company})`, targets.map(toImageRow));
@@ -695,7 +517,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       const base = result === "copied" ? `복사됨 ${targets.length}줄 — 카톡에 붙여넣으세요` : `복사가 막혀 파일로 내려받았습니다 (${targets.length}줄)`;
       const notes = [
         noOption > 0 ? `옵션 없는 줄 ${noOption}개` : "",
-        excluded > 0 ? `보류·미입고·품절 ${excluded}줄 제외` : "",
+        excluded > 0 ? `보류·품절·주문 안 함 ${excluded}줄 제외` : "",
       ].filter(Boolean);
       status = { supplier, text: [base, ...notes].join(" · ") };
     } catch (e) {
@@ -797,8 +619,34 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             className={ws.inputNum} />
         </td>
         <td className={ws.td + " px-2 " + ws.num}>{formatComma(draft.unit_price * draft.quantity)}</td>
-        <td colSpan={5} className={ws.td + " " + ws.sub}>Enter 또는 [등록] → 오늘 날짜로 등록</td>
+        <td colSpan={4} className={ws.td + " " + ws.sub}>Enter 또는 [등록] → 오늘 날짜로 등록</td>
       </tr>
+    );
+  }
+
+  // 진행 칸 (읽기 전용) — 입고·재주문·미송·출고는 입고·출고 화면에서. 여기선 결과만.
+  function renderProgress(item: OrderItem, createdDate: string, rest: number, isHold: boolean, isMisong: boolean) {
+    if (isHold) return <span className={"block px-2 " + ws.empty}>-</span>;
+    const received = item.received_quantity ?? 0;
+    const reordered = item.reordered_quantity ?? 0;
+    const shipped = item.shipped_quantity ?? 0;
+    const stock = stockOf(item);
+    const parts: { text: string; cls: string; title?: string }[] = [];
+    if (received > 0) parts.push({ text: `입고 ${received}`, cls: rest === 0 ? "text-emerald-800" : "text-black" });
+    if (reordered > 0) parts.push({ text: `재주문 ${reordered}`, cls: "text-gray-700", title: "남은 수량을 다른 날 새 줄로 다시 주문함" });
+    if (isMisong && rest > 0) parts.push({ text: `미송 ${rest}`, cls: "text-violet-700", title: "입금하고 기다리는 중 — 입고·출고 화면 미송 목록" });
+    if (shipped > 0) parts.push({ text: `출고 ${shipped}`, cls: "text-gray-700" });
+    if (stock > 0 && !item.is_sample_request) parts.push({ text: `보유 ${stock}`, cls: "text-emerald-700" });
+    const pending = createdDate < today && rest > 0 && !item.held_at;
+    return (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-xs font-semibold tabular-nums">
+        {parts.map(p => <span key={p.text} className={p.cls} title={p.title}>{p.text}</span>)}
+        {pending && (
+          <Link href="/shipping" title="입고·출고 화면에서 남은 수량을 재주문·미송·주문 안 함·품절 중 처리하세요"
+            className="text-orange-700 underline underline-offset-2">처리 필요 {rest}</Link>
+        )}
+        {parts.length === 0 && !pending && <span className={ws.empty}>-</span>}
+      </div>
     );
   }
 
@@ -812,13 +660,12 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     const subtotal = (item.unit_price || 0) * (item.quantity || 0);
     const createdDate = kstDate(item.created_at);
     const isHold = !!item.held_at && !item.held_reason;
-    const isNotReceived = !!item.held_at && item.held_reason === "not_received";
     const isSoldOut = item.held_reason === "sold_out";   // 거래처 품절 = 끝난 줄 (마이그 274)
-    // 보류(아직 주문 안 함) 줄은 입고를 적을 일이 없음.
-    const canReceive = item.quantity > 0 && !isHold;
-    const received = item.received_quantity ?? 0;
-    const fully = isFullyReceived(item);
-    const stock = stockOf(item);
+    const isMisong = item.held_reason === "misong";       // 미송 (마이그 277)
+    const skipped = item.skipped_quantity ?? 0;
+    const allSkipped = item.quantity > 0 && orderedQtyOf(item) === 0;
+    const rest = remainingOf(item);
+    const parent = item.reorder_of ? items.find(i => i.id === item.reorder_of) : null;
 
     return (
       <tr key={item.id}
@@ -836,7 +683,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           if (dragId && section && dropAt?.id === item.id) handleReorder(section, dragId, item.id, dropAt.after);
           setDragId(null); setDropAt(null);
         }}
-        className={ws.tr + (isHold ? " bg-amber-50" : isNotReceived ? " bg-orange-50/60" : isSoldOut ? " bg-red-50/70" : "")
+        className={ws.tr + (isHold ? " bg-amber-50" : isSoldOut ? " bg-red-50/70" : allSkipped ? " bg-gray-100 text-gray-500" : "")
           + (dragId === item.id ? " opacity-40" : "")
           + (dropAt?.id === item.id && dragId !== item.id
             ? (dropAt.after ? " shadow-[inset_0_-2px_0_0_#000]" : " shadow-[inset_0_2px_0_0_#000]") : "")}>
@@ -873,8 +720,13 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
             onBlurCommit={() => updateOrderItem(item.id, { product_name: item.product_name })}
             inputClassName={ws.input}
           />
-          {(item.is_sample_request || createdDate !== selectedDate) && (
+          {(item.is_sample_request || createdDate !== selectedDate || item.reorder_of) && (
             <div className="flex items-center gap-1.5 pt-1">
+              {item.reorder_of && (
+                <span className={ws.sub} title="입고 화면에서 [재주문]한 줄 — 지우면 원래 주문의 남은 수량이 처리 필요로 돌아감 (이미지에는 표시 안 됨)">
+                  재주문{parent ? ` (${kstMonthDay(parent.created_at)}분)` : ""}
+                </span>
+              )}
               {item.is_sample_request && (
                 <span className={badge.base + (item.sample_product_id ? badge.done : badge.warn)}
                   title={item.sample_product_id ? "입고되어 샘플 탭에 등록됨" : "스타일링에서 온 샘플요청 — 입고하면 샘플 탭에 자동 등록"}>
@@ -972,88 +824,38 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className={ws.td}>
           <div className="flex flex-col items-stretch gap-1">
-            {!isSoldOut && (
-              <button type="button" onClick={() => toggleHold(item, null)}
+            {!isSoldOut && !isMisong && !(item.received_quantity ?? 0) && (
+              <button type="button" onClick={() => toggleHold(item)}
                 title={isHold ? "누르면 보류 해제" : "아직 주문 안 함 — 해제할 때까지 다음 날짜에도 계속 보입니다"}
                 className={ws.btn + (isHold ? tone.hold : tone.off)}>
                 {isHold ? "보류중" : "보류"}
+              </button>
+            )}
+            {isHold && createdDate < selectedDate && (
+              <button type="button" onClick={() => handleUnholdToToday(item)}
+                title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
+                className={ws.btn + tone.normal}>오늘로</button>
+            )}
+            {(skipped > 0 || (rest > 0 && !isSoldOut)) && (
+              <button type="button" onClick={() => handleSkip(item)}
+                title={skipped > 0 ? `주문 안 함 ${skipped}장 — 누르면 되돌리기` : "고객 취소 등으로 거래처에 안 보냄 — 기록은 남고 이미지에서 빠짐"}
+                className={ws.btn + (skipped > 0 ? tone.short : tone.off)}>
+                {skipped > 0 ? `안 함 ${skipped}` : "주문 안 함"}
               </button>
             )}
             {isSoldOut ? (
               <button type="button" onClick={() => handleReleaseSoldOut(item)}
                 title="거래처 품절로 끝난 줄 — 누르면 이 줄 품절 표시 해제"
                 className={ws.btn + tone.danger}>품절됨</button>
-            ) : !isHold && !isFullyReceived(item) && item.quantity > 0 && (
-              <button type="button" onClick={() => { setSoldOutWaiting(true); setSoldOutFor(item); }}
+            ) : !isHold && rest > 0 && (
+              <button type="button" onClick={() => setSoldOutFor(item)}
                 title="거래처가 품절이라 안 들어옴 — 이 줄을 끝내고 상품·컬러 품절 처리"
                 className={ws.btn + tone.off}>품절</button>
-            )}
-            {item.held_at && !isSoldOut && createdDate < selectedDate && (
-              <button type="button" onClick={() => handleMoveToToday(item)}
-                title={received > 0 && received < item.quantity
-                  ? `안 들어온 ${item.quantity - received}장만 오늘 주문으로 (원래 줄은 ${received}장으로 마감)`
-                  : "보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"}
-                className={ws.btn + tone.normal}>오늘로</button>
             )}
           </div>
         </td>
         <td className={ws.td + " border-l border-gray-200"}>
-          {canReceive ? (
-            <div className="flex items-center gap-1">
-              <input value={item.received_quantity == null ? "" : formatComma(item.received_quantity)} placeholder="-"
-                inputMode="numeric" aria-label="입고수량"
-                title="지금까지 들어온 총수량 — 일부만 왔으면 그 숫자만 적으세요 (남은 수량은 입고 대기로 계속 보임)"
-                onFocus={e => e.target.select()}
-                onChange={e => { const d = parseDigits(e.target.value); patchLocal(item.id, { received_quantity: d ? Number(d) : null }); }}
-                onKeyDown={blurOnEnter}
-                onBlur={() => handleReceivedBlur(item)}
-                className={ws.inputNum.replace("w-full", "w-11 shrink-0").replace("text-black", item.received_quantity == null ? "text-black" : fully ? "text-emerald-700" : "text-orange-700")} />
-              {!(isSoldOut && !fully) && <button type="button" onClick={() => handleReceiveAll(item)}
-                title={fully ? "다 들어옴 — 누르면 입고 취소" : "주문수량 전부 입고"}
-                className={ws.btn + (fully ? tone.done : tone.normal)}>
-                {fully ? "✓ 입고완료" : "전체입고"}
-              </button>}
-              {!fully && !isSoldOut && (
-                <button type="button" onClick={() => toggleHold(item, "not_received")}
-                  title={isNotReceived ? "누르면 미입고 표시 해제" : "확인했는데 안 들어옴 — 표시만 (입고 대기에는 원래 계속 보임)"}
-                  className={ws.btn + (isNotReceived ? tone.short : tone.off)}>
-                  {/* 일부만 들어온 줄은 안 들어온 수량을 버튼 안에 */}
-                  {received > 0 ? `미입고 ${item.quantity - received}장` : "미입고"}
-                </button>
-              )}
-            </div>
-          ) : (
-            <span className={"block px-2 " + ws.empty}>-</span>
-          )}
-        </td>
-        <td className={ws.td}>
-          {item.is_sample_request ? (
-            <span className={ws.sub} title="샘플은 빌린 물건이라 출고·재고가 아닙니다 — 반납은 샘플 탭">샘플 (출고 없음)</span>
-          ) : canReceive ? (
-            (item.shipped_quantity ?? 0) > 0 && stock > 0 ? (
-              // 일부 출고 — 나간 수량·남은 수량을 보여주고, 버튼은 남은 것만 출고
-              <div className="flex flex-col items-start gap-1">
-                <span className="text-xs font-semibold tabular-nums" title={item.shipped_at ? `마지막 출고 ${kstMonthDay(item.shipped_at)}` : undefined}>
-                  <span className="text-emerald-800">{item.shipped_quantity} 출고</span>
-                  <span className="text-gray-500"> · </span>
-                  <span className="text-orange-700">{stock} 남음</span>
-                </span>
-                <button type="button" onClick={() => handleShipRest(item)}
-                  title="보유로 남은 수량을 전부 출고"
-                  className={ws.btn + tone.normal}>
-                  남은 {stock}장 출고
-                </button>
-              </div>
-            ) : (
-              <button type="button" onClick={() => handleShipNow(item)}
-                title={isShippedOut(item) ? `${item.shipped_at ? kstMonthDay(item.shipped_at) + " " : ""}출고 — 누르면 출고 취소` : "들어온 만큼 바로 출고 (입고 칸이 비었으면 주문수량 전부)"}
-                className={ws.btn + (isShippedOut(item) ? tone.done : tone.normal)}>
-                {isShippedOut(item) ? "✓ 출고됨" : "즉시출고"}
-              </button>
-            )
-          ) : (
-            <span className={"px-2 " + ws.empty}>-</span>
-          )}
+          {renderProgress(item, createdDate, rest, isHold, isMisong)}
         </td>
         <td className={ws.td}>
           <input defaultValue={item.memo ?? ""} placeholder="메모" title={item.memo ?? undefined}
@@ -1081,14 +883,14 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </div>
         <div className="flex items-center gap-2 text-sm text-gray-700">
           <span>이 날 <b className="text-black tabular-nums">{dayItems.length}</b>줄</span>
-          {waitingCount > 0 && <span className={badge.base + badge.short}>입고 대기 {waitingCount}줄</span>}
+          {pendingCount > 0 && <Link href="/shipping" className={badge.base + badge.short} title="지난 주문 중 남은 수량을 아직 처리 안 한 줄 — 입고·출고 화면에서 재주문·미송·주문 안 함">처리 필요 {pendingCount}줄 →</Link>}
           {carriedItems.length > 0 && <span className={badge.base + badge.hold}>넘어온 보류 {carriedItems.length}줄</span>}
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Link href="/shipping"
-            title="들어온 물건 출고·협찬, 고객 반품·교환은 출고·반품 화면에서"
+            title="입고(영수증 대조)·남은 수량 처리·출고·반품은 입고·출고 화면에서"
             className={ws.btnBar + tone.normal}>
-            출고·반품 (보유 {stockTotal}장) →
+            입고·출고 (보유 {stockTotal}장) →
           </Link>
           <button type="button" onClick={() => setZigzagOpen(true)}
             title="지그재그 배송준비중 주문 엑셀을 올리면 상품을 찾아 오늘 주문서로 만듭니다 (못 찾은 건 거래처: 미분류)"
@@ -1124,9 +926,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               <col className="w-[72px]" />{/* 단가 */}
               <col className="w-[76px]" />{/* 소계 */}
               <col className="w-[52px]" />{/* 결제 */}
-              <col className="w-[72px]" />{/* 보류·품절 */}
-              <col className="w-[188px]" />{/* 입고 */}
-              <col className="w-[108px]" />{/* 출고 */}
+              <col className="w-[88px]" />{/* 보류·주문 안 함·품절 */}
+              <col className="w-[200px]" />{/* 진행 (읽기 전용) */}
               <col />{/* 메모 — 남는 폭 전부 (넓은 화면에선 1/3 이상) */}
             </colgroup>
             <thead>
@@ -1141,63 +942,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 <th className={ws.th + " text-right"}>소계</th>
                 <th className={ws.th + " text-center"}>결제</th>
                 <th className={ws.th + " text-left"}>보류·품절</th>
-                <th className={ws.th + " text-left border-l border-l-gray-200"}>입고</th>
-                <th className={ws.th + " text-left"}>출고</th>
+                <th className={ws.th + " text-left border-l border-l-gray-200"} title="입고·재주문·미송·출고는 입고·출고 화면에서">진행</th>
                 <th className={ws.th + " text-left"}>메모</th>
               </tr>
             </thead>
             <tbody>
               {renderDraftRow()}
-              {waitingByDate.length > 0 && (
-                <tr>
-                  <td colSpan={13} className={ws.groupRow + " bg-sky-50 border-t border-sky-200"}>
-                    <span className={ws.groupTitle}>입고 대기</span>
-                    <span className={ws.sub + " ml-2"}>이전 날짜 주문 중 아직 다 안 들어온 것 {waitingCount}줄</span>
-                  </td>
-                </tr>
-              )}
-              {waitingByDate.map(([date, sups]) => {
-                const rows = sups.flatMap(([, list]) => list);
-                const open = isWaitOpen(date, rows);
-                return (
-                  <Fragment key={`wait-${date}`}>
-                    <tr>
-                      <td colSpan={13} className="px-2 py-1.5 bg-sky-50/50 border-t border-sky-100">
-                        <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => setWaitOpen(prev => ({ ...prev, [date]: !open }))}
-                            aria-expanded={open}
-                            className={ws.btn + tone.off + " min-w-[170px] justify-start"}>
-                            {open ? "▼" : "▶"}&nbsp; {formatDateLabel(date)} 주문 <b className="ml-1 tabular-nums">{rows.length}</b>줄
-                          </button>
-                          <button type="button" onClick={() => handleReceiveDate(date, rows)}
-                            title="이 날짜 주문 중 남은 줄을 주문수량대로 전부 입고"
-                            className={ws.btn + tone.normal}>이 날짜 전부 입고</button>
-                        </div>
-                      </td>
-                    </tr>
-                    {open && sups.map(([supplier, list]) => (
-                      <Fragment key={`wait-${date}-${supplier}`}>
-                        <tr>
-                          <td colSpan={13} className="px-2 py-1 pl-8 bg-white border-t border-sky-100">
-                            <div className="flex items-center gap-3">
-                              <span className={ws.groupTitle}>{supplier}</span>
-                              <span className={ws.sub + " tabular-nums"}>{list.length}줄</span>
-                              <button type="button" onClick={() => handleReceiveDate(date, list, supplier)}
-                                title="이 날짜 이 거래처 주문 중 남은 줄을 주문수량대로 전부 입고"
-                                className={ws.btn + tone.off}>이 거래처 전부 입고</button>
-                            </div>
-                          </td>
-                        </tr>
-                        {list.map((item, i) => renderRow(item, i, list))}
-                      </Fragment>
-                    ))}
-                  </Fragment>
-                );
-              })}
               {carriedItems.length > 0 && (
                 <>
                   <tr>
-                    <td colSpan={13} className={ws.groupRow + " bg-amber-50 border-t border-amber-200"}>
+                    <td colSpan={12} className={ws.groupRow + " bg-amber-50 border-t border-amber-200"}>
                       <span className={ws.groupTitle}>보류</span>
                       <span className={ws.sub + " ml-2"}>이전 날짜에서 넘어온, 아직 주문 안 한 줄</span>
                     </td>
@@ -1210,7 +964,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 return (
                   <Fragment key={supplier}>
                     <tr>
-                      <td colSpan={13} className={ws.groupRow + " bg-gray-50 border-t border-gray-200"}>
+                      <td colSpan={12} className={ws.groupRow + " bg-gray-50 border-t border-gray-200"}>
                         <div className="flex items-center gap-3">
                           <span className={ws.groupTitle}>{supplier}</span>
                           <span className={ws.sub + " tabular-nums"}>{rows.length}줄</span>
@@ -1234,50 +988,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           </table>
         </div>
       )}
-      {soldOutFor && (() => {
-        const item = soldOutFor;
-        const product = products.find(p => p.id === item.product_id);
-        const variant = product?.variants.find(v => v.id === item.variant_id);
-        const received = item.received_quantity ?? 0;
-        const choices: { scope: SoldOutScope; label: string; desc: string; ok: boolean; why?: string }[] = [
-          { scope: "line", label: "이 줄만", desc: "이번 주문만 품절 — 상품은 계속 주문 가능", ok: true },
-          { scope: "color", label: `이 컬러 품절${variant?.color ? ` (${variant.color})` : ""}`, desc: "같은 컬러 옵션 전부 품절 표시", ok: !!item.variant_id, why: "옵션(SKU)을 먼저 고르세요" },
-          { scope: "product", label: "상품 전체 품절", desc: "상품 자체를 품절 — 주문서 검색에서 맨 뒤 (품절)", ok: !!item.product_id, why: "상품이 연결되지 않은 줄" },
-        ];
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onClick={() => !soldOutBusy && setSoldOutFor(null)}>
-            <div className="w-[420px] rounded-lg bg-white p-4 shadow-xl" onClick={e => e.stopPropagation()}>
-              <div className="text-base font-bold text-black">거래처 품절</div>
-              <div className="mt-1 text-sm text-gray-700">
-                {item.product_name || item.wholesale_name || "(이름 없음)"}{item.variant_label ? ` · ${item.variant_label}` : ""} — 주문 {item.quantity}장
-                {received > 0 && <span className="text-orange-700"> (들어온 {received}장까지로 끝남)</span>}
-              </div>
-              <div className="mt-3 flex flex-col gap-2">
-                {choices.map(c => {
-                  const n = c.ok ? waitingInScope(item, c.scope) : 0;
-                  return (
-                    <button key={c.scope} type="button" disabled={!c.ok || soldOutBusy} onClick={() => handleSoldOut(item, c.scope)}
-                      title={c.ok ? undefined : c.why}
-                      className={ws.btn + tone.normal + " h-auto flex-col items-start py-2 text-left"}>
-                      <span className="text-sm font-semibold">{c.label}</span>
-                      <span className="text-xs text-gray-600 font-normal">
-                        {c.ok ? c.desc : c.why}{c.ok && soldOutWaiting && n > 0 ? ` · 다른 입고 대기 ${n}줄도 품절` : ""}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <label className="mt-3 flex items-center gap-2 text-sm text-gray-800">
-                <input type="checkbox" checked={soldOutWaiting} onChange={e => setSoldOutWaiting(e.target.checked)} />
-                같은 범위의 다른 입고 대기 줄도 품절로 끝내기
-              </label>
-              <div className="mt-3 flex justify-end">
-                <button type="button" disabled={soldOutBusy} onClick={() => setSoldOutFor(null)} className={ws.btn + tone.off}>닫기</button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {soldOutFor && (
+        <SoldOutDialog item={soldOutFor} items={items} products={products}
+          onClose={() => setSoldOutFor(null)}
+          onDone={res => { const item = soldOutFor; setSoldOutFor(null); setDraftMsg({ text: applySoldOut(res, item, setItems, setProducts) }); }} />
+      )}
       {zigzagOpen && (
         <ZigzagImportModal tenantId={tenantId} existingOrderNos={zigzagOrderNos}
           onClose={() => setZigzagOpen(false)} onDone={handleZigzagDone} />

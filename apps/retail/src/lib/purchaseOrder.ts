@@ -78,8 +78,12 @@ export interface OrderItem {
   held_at?: string | null;
   // 마이그 238 — 입고수량 + 미입고(held_at 을 같이 쓰고 이유로 구분).
   received_quantity?: number | null;
-  // 마이그 274 — sold_out = 거래처 품절(끝난 줄, 입고 대기·이미지에서 빠짐)
-  held_reason?: "not_received" | "sold_out" | null;
+  // 마이그 274/277 — sold_out = 거래처 품절(끝난 줄), misong = 미송(입금하고 기다림). not_received 는 옛 값.
+  held_reason?: "not_received" | "sold_out" | "misong" | null;
+  // 마이그 277 — 남은 수량 처리: 재주문(다른 날 새 줄로), 주문 안 함. reorder_of = 재주문 줄의 원래 줄.
+  reordered_quantity?: number | null;
+  skipped_quantity?: number | null;
+  reorder_of?: string | null;
   // 마이그 239 — 보유재고 출고(누적).
   shipped_quantity?: number | null;
   shipped_at?: string | null;
@@ -106,6 +110,59 @@ export function stockOf(item: OrderItem): number {
   if (item.is_sample_request) return 0;
   return Math.max(0, (item.received_quantity ?? 0) + (item.returned_quantity ?? 0)
     - (item.shipped_quantity ?? 0) - (item.removed_quantity ?? 0));
+}
+
+// 남은 수량 = 주문 − 입고 − 재주문 − 주문 안 함. DB 함수 po_remaining(마이그 277)과 같은 식.
+export function remainingOf(item: OrderItem): number {
+  return Math.max(0, (item.quantity ?? 0) - (item.received_quantity ?? 0)
+    - (item.reordered_quantity ?? 0) - (item.skipped_quantity ?? 0));
+}
+
+// 거래처에 보낼 수량 (주문 − 주문 안 함) — 주문 이미지에 나가는 숫자
+export function orderedQtyOf(item: OrderItem): number {
+  return Math.max(0, (item.quantity ?? 0) - (item.skipped_quantity ?? 0));
+}
+
+// 입고 칸에 적을 수 있는 최대 = 주문 − 재주문 − 주문 안 함
+export function receivableOf(item: OrderItem): number {
+  return Math.max(0, (item.quantity ?? 0) - (item.reordered_quantity ?? 0) - (item.skipped_quantity ?? 0));
+}
+
+// ── 남은 수량 처리 (마이그 277) — 전부 DB 함수 ──
+// [재주문] 남은 수량을 오늘 새 줄로. 원래 줄은 reordered_quantity 로 마감.
+export async function reorderItems(itemIds: string[]): Promise<{ newIds: string[]; quantity: number; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_reorder", { p_item_ids: itemIds });
+  if (error) return { newIds: [], quantity: 0, error: error.message };
+  const r = data as { item_ids: string[]; quantity: number };
+  return { newIds: r.item_ids ?? [], quantity: r.quantity ?? 0, error: null };
+}
+
+// [주문 안 함] 남은 수량 중 quantity 장. 0 = 되돌리기(주문 안 함 전부 취소).
+export async function skipItem(itemId: string, quantity: number): Promise<string | null> {
+  const { error } = await supabase.rpc("po_skip", { p_item_id: itemId, p_quantity: quantity });
+  return error?.message ?? null;
+}
+
+// 출고 칸 = 오늘 판매 출고 장수. 적은 숫자로 오늘 합계를 맞춤 (늘리면 출고, 줄이면 오늘 것만 취소).
+export async function shipToday(itemIds: string[], quantity: number): Promise<string | null> {
+  const { error } = await supabase.rpc("po_ship_today", { p_item_ids: itemIds, p_quantity: quantity });
+  return error?.message ?? null;
+}
+
+// 스타일링 샘플요청 줄이 입고되면 샘플 탭 상품으로 등록 (DB 함수 po_receive_sample, 마이그 242). 이미 등록됐으면 그대로.
+export async function receiveSample(itemId: string): Promise<{ productId: string; productCode: string } | { error: string }> {
+  const { data, error } = await supabase.rpc("po_receive_sample", { p_item_id: itemId });
+  if (error) return { error: error.message };
+  const r = data as { product_id: string; product_code: string };
+  return { productId: r.product_id, productCode: r.product_code };
+}
+
+// 여러 줄 다시 읽기 (DB 함수가 바꾼 수량 반영)
+export async function loadItemsByIds(ids: string[]): Promise<OrderItem[]> {
+  if (ids.length === 0) return [];
+  const { data, error } = await supabase.from("purchase_order_items").select("*").in("id", ids);
+  if (error) { console.error("loadItemsByIds:", error); return []; }
+  return (data ?? []) as OrderItem[];
 }
 
 // ── 거래처 품절 (마이그 274) — 범위: 이 줄만 / 같은 컬러 SKU 전부 / 상품 전체 ──
@@ -208,19 +265,7 @@ export async function updateOrderItem(id: string, patch: OrderItemPatch): Promis
   return error?.message ?? null;
 }
 
-// [오늘로] — DB 함수 po_move_to_today (마이그 271).
-// 일부만 입고된 줄은 원래 줄을 입고수량으로 닫고 남은 수량만 오늘 새 줄로 나눔.
-// 입고가 없는 줄(보류·전량 미입고)은 줄 전체를 오늘로.
-export type MoveToTodayResult = {
-  split: boolean; item_id: string; created_at: string; moved_quantity: number; kept_quantity?: number;
-};
-export async function moveOrderItemToToday(id: string): Promise<{ result: MoveToTodayResult | null; error: string | null }> {
-  const { data, error } = await supabase.rpc("po_move_to_today", { p_item_id: id });
-  if (error) { console.error("moveOrderItemToToday:", error); return { result: null, error: error.message }; }
-  return { result: data as MoveToTodayResult, error: null };
-}
-
-// 자식 레코드가 이 테이블을 참조하는 곳이 없어서 완전삭제로 충분.
+// 완전삭제. 재주문 줄을 지우면 원래 줄의 남은 수량이 돌아옴 (DB 트리거, 마이그 277).
 export async function deleteOrderItem(id: string): Promise<string | null> {
   const { error } = await supabase.from("purchase_order_items").delete().eq("id", id);
   if (error) console.error("deleteOrderItem:", error);

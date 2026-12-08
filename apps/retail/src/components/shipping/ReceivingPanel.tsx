@@ -1,0 +1,443 @@
+"use client";
+
+// 입고 탭 (12-08 사장 결정, 마이그 277) — 주문은 일회성, 입고는 "어제 주문서 ↔ 영수증 대조" 하나.
+//   - 날짜별(최근 날짜 먼저) → 거래처별(가나다) → 같은 상품끼리. 영수증 보며 입고 칸에 들어온 수량.
+//   - 남은 수량은 자동으로 어디 가지 않음 — 줄마다 직접 처리:
+//       [재주문] 오늘 주문서에 새 줄로 / [미송] 입금하고 기다림 / [주문 안 함] 기록만 남기고 끝 / [품절]
+//     처리 안 하면 그 날짜 묶음이 계속 남아 있음 (= 처리 필요).
+//   - 오늘 출고 칸 = 오늘 이 줄에서 나간 판매 장수 (po_ship_today). 지난 날 출고는 출고 이력에서 취소.
+//   - 미송 목록: 입금하고 기다리는 줄 — 들어오면 입고 칸, 거래처가 취소하면 [재주문]/[주문 안 함].
+import { Fragment, useMemo, useState } from "react";
+import { ws, tone, badge } from "@/common/workSheet";
+import { parseDigits } from "@/lib/format";
+import {
+  type OrderItem, type OrderProduct, stockOf, remainingOf, orderedQtyOf, receivableOf,
+  updateOrderItem, reorderItems, skipItem, shipToday, receiveSample,
+} from "@/lib/purchaseOrder";
+import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
+import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
+
+type SetItems = (fn: (prev: OrderItem[]) => OrderItem[]) => void;
+type SetProducts = (fn: (prev: OrderProduct[]) => OrderProduct[]) => void;
+
+function formatDateLabel(date: string) {
+  return new Date(`${date}T00:00:00+09:00`).toLocaleDateString("ko-KR", {
+    timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short",
+  });
+}
+
+function itemName(item: OrderItem) {
+  return item.product_name || item.wholesale_name || "(이름 없음)";
+}
+
+// 거래처별 묶음 — 거래처 가나다(미지정 맨 뒤), 거래처 안은 같은 상품끼리(상품은 처음 적은 순서, 상품 안은 적은 순서)
+export function groupBySupplier(rows: OrderItem[]): [string, OrderItem[]][] {
+  const bySupplier = new Map<string, OrderItem[]>();
+  for (const item of rows) {
+    const key = (item.supplier_name || "").trim() || "미지정";
+    if (!bySupplier.has(key)) bySupplier.set(key, []);
+    bySupplier.get(key)!.push(item);
+  }
+  const productKey = (i: OrderItem) => i.product_id ?? `name:${(i.wholesale_name || i.product_name || "").trim()}`;
+  const order = (a: OrderItem, b: OrderItem) =>
+    ((a.sort_order ?? 0) - (b.sort_order ?? 0)) || a.created_at.localeCompare(b.created_at);
+  return Array.from(bySupplier.entries())
+    .sort(([a], [b]) => (a === "미지정" ? 1 : 0) - (b === "미지정" ? 1 : 0) || a.localeCompare(b, "ko"))
+    .map(([supplier, list]) => {
+      const sorted = [...list].sort(order);
+      const first = new Map<string, number>();
+      sorted.forEach((item, idx) => { if (!first.has(productKey(item))) first.set(productKey(item), idx); });
+      sorted.sort((a, b) => (first.get(productKey(a))! - first.get(productKey(b))!) || order(a, b));
+      return [supplier, sorted];
+    });
+}
+
+// 입고 대조 대상 줄: 보낸 주문(보류 아님, 주문 안 함으로 0 이 된 줄 아님, 샘플요청 포함)
+function isSentLine(item: OrderItem) {
+  if (item.quantity <= 0) return false;
+  if (item.held_at && !item.held_reason) return false; // 보류 = 아직 안 보냄
+  return orderedQtyOf(item) > 0 || (item.received_quantity ?? 0) > 0;
+}
+// 아직 손이 가야 하는 줄 (미송·품절은 따로)
+function isOpen(item: OrderItem) {
+  return remainingOf(item) > 0 && !item.held_reason;
+}
+
+export default function ReceivingPanel({ items, setItems, products, setProducts, todayShipped, reload, setMsg, search }: {
+  items: OrderItem[];
+  setItems: SetItems;
+  products: OrderProduct[];
+  setProducts: SetProducts;
+  todayShipped: Map<string, number>;   // 줄별 오늘 판매 출고 장수
+  reload: () => Promise<void>;
+  setMsg: (m: { text: string; error?: boolean } | null) => void;
+  search: string;
+}) {
+  const today = todayKst();
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [recvDraft, setRecvDraft] = useState<Record<string, string>>({});
+  const [shipDraft, setShipDraft] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [soldOutFor, setSoldOutFor] = useState<OrderItem | null>(null);
+
+  const q = search.trim().toLowerCase();
+  const matches = (i: OrderItem) => !q || [i.product_name, i.wholesale_name, i.variant_label, i.supplier_name]
+    .some(v => (v ?? "").toLowerCase().includes(q));
+
+  // 날짜 묶음: 남은 줄이 하나라도 있는 날짜만 (그 날짜의 보낸 줄은 다 보여줌 — 영수증 대조용, 끝난 줄은 흐리게)
+  const dateGroups = useMemo(() => {
+    const byDate = new Map<string, OrderItem[]>();
+    for (const item of items) {
+      if (!isSentLine(item)) continue;
+      const d = kstDate(item.created_at);
+      if (!byDate.has(d)) byDate.set(d, []);
+      byDate.get(d)!.push(item);
+    }
+    return Array.from(byDate.entries())
+      .filter(([, rows]) => rows.some(isOpen))
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, rows]) => ({ date, rows, open: rows.filter(isOpen).length, sups: groupBySupplier(rows.filter(matches)) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, q]);
+
+  const misongRows = useMemo(
+    () => groupBySupplier(items.filter(i => i.held_reason === "misong" && remainingOf(i) > 0 && matches(i))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [items, q]
+  );
+  const misongCount = misongRows.reduce((a, [, r]) => a + r.length, 0);
+
+  // 오늘 주문은 입고할 일이 드물어 접어 둠. 지난 날짜는 펼침.
+  const isOpenDate = (date: string) => open[date] ?? date < today;
+
+  function patchLocal(id: string, patch: Partial<OrderItem>) {
+    setItems(prev => prev.map(i => i.id === id ? { ...i, ...patch } : i));
+  }
+
+  async function run(task: () => Promise<string | null>, ok: string, refresh = true) {
+    setBusy(true);
+    setMsg(null);
+    const error = await task();
+    if (!error && refresh) await reload();
+    setBusy(false);
+    setMsg(error ? { text: error, error: true } : { text: ok });
+    return !error;
+  }
+
+  // ── 입고 ──
+  async function saveReceived(item: OrderItem, value: number | null) {
+    const max = receivableOf(item);
+    if (value !== null && value > max) {
+      setMsg({ text: `${itemName(item)}: 입고는 최대 ${max}장 (주문 ${item.quantity}${item.reordered_quantity ? ` − 재주문 ${item.reordered_quantity}` : ""}${item.skipped_quantity ? ` − 주문 안 함 ${item.skipped_quantity}` : ""})`, error: true });
+      return false;
+    }
+    const minNeeded = (item.shipped_quantity ?? 0) + (item.removed_quantity ?? 0) - (item.returned_quantity ?? 0);
+    if ((value ?? 0) < minNeeded) {
+      setMsg({ text: `${itemName(item)}: 이미 출고·반품된 ${minNeeded}장보다 적게 줄일 수 없습니다 — 출고부터 취소하세요`, error: true });
+      return false;
+    }
+    if (value === (item.received_quantity ?? null)) return true;
+    const prev = item.received_quantity ?? null;
+    patchLocal(item.id, { received_quantity: value });
+    const error = await updateOrderItem(item.id, { received_quantity: value });
+    if (error) { patchLocal(item.id, { received_quantity: prev }); setMsg({ text: `입고 저장 실패: ${error}`, error: true }); return false; }
+    if (item.is_sample_request && !item.sample_product_id && (value ?? 0) > 0) {
+      const r = await receiveSample(item.id);
+      if ("error" in r) setMsg({ text: `샘플 탭 등록 실패: ${r.error}`, error: true });
+      else patchLocal(item.id, { sample_product_id: r.productId, product_id: item.product_id ?? r.productId });
+    }
+    return true;
+  }
+
+  async function commitReceived(item: OrderItem) {
+    const raw = recvDraft[item.id];
+    if (raw === undefined) return;
+    setRecvDraft(prev => { const n = { ...prev }; delete n[item.id]; return n; });
+    const d = parseDigits(raw);
+    const value = d === "" ? null : Number(d);
+    if (await saveReceived(item, value)) {
+      const rest = Math.max(0, receivableOf(item) - (value ?? 0));
+      setMsg({ text: `입고 ${value ?? 0}장: ${itemName(item)}${rest > 0 ? ` — 남은 ${rest}장은 재주문·미송·주문 안 함 중 골라 주세요` : ""}` });
+    }
+  }
+
+  async function receiveAll(rows: OrderItem[], label: string) {
+    const targets = rows.filter(i => isOpen(i) || (i.held_reason === "misong" && remainingOf(i) > 0));
+    if (targets.length === 0) return;
+    if (!confirm(`${label} 남은 ${targets.length}줄을 전부 입고할까요?`)) return;
+    setBusy(true);
+    let failed = 0;
+    for (const item of targets) if (!(await saveReceived(item, receivableOf(item)))) failed += 1;
+    setBusy(false);
+    setMsg(failed ? { text: `${targets.length - failed}줄 입고, ${failed}줄 실패`, error: true } : { text: `${label} ${targets.length}줄 전부 입고` });
+  }
+
+  // ── 남은 수량 처리 ──
+  function reorder(rows: OrderItem[], label: string) {
+    const targets = rows.filter(i => remainingOf(i) > 0 && i.held_reason !== "sold_out");
+    if (targets.length === 0) return;
+    const qty = targets.reduce((a, i) => a + remainingOf(i), 0);
+    if (targets.length > 1 && !confirm(`${label} 남은 ${targets.length}줄 ${qty}장을 오늘 주문으로 재주문할까요?`)) return;
+    run(async () => {
+      const r = await reorderItems(targets.map(i => i.id));
+      return r.error;
+    }, `재주문: ${label} ${qty}장 → 오늘 주문서 (이미지 복사로 보내세요)`);
+  }
+
+  function toggleMisong(item: OrderItem) {
+    const on = item.held_reason !== "misong";
+    if (!on && !confirm(`${itemName(item)} 미송을 풀까요? 처리 필요로 돌아갑니다.`)) return;
+    const patch = on ? { held_at: new Date().toISOString(), held_reason: "misong" as const } : { held_at: null, held_reason: null };
+    run(async () => {
+      const error = await updateOrderItem(item.id, patch);
+      if (!error) patchLocal(item.id, patch);
+      return error;
+    }, on ? `미송: ${itemName(item)} ${remainingOf(item)}장 — 아래 미송 목록에서 기다립니다` : `미송 해제: ${itemName(item)}`, false);
+  }
+
+  function skip(item: OrderItem) {
+    const rest = remainingOf(item);
+    if (rest <= 0) return;
+    let qty = rest;
+    if (rest > 1) {
+      const input = prompt(`${itemName(item)} — 몇 장을 주문 안 할까요? (남은 ${rest}장)`, String(rest));
+      if (input === null) return;
+      qty = Number(parseDigits(input) || "0");
+      if (qty <= 0 || qty > rest) { setMsg({ text: `1~${rest}장 사이로 적어 주세요`, error: true }); return; }
+    }
+    run(async () => {
+      const error = await skipItem(item.id, qty);
+      if (!error) patchLocal(item.id, { skipped_quantity: (item.skipped_quantity ?? 0) + qty });
+      return error;
+    }, `주문 안 함: ${itemName(item)} ${qty}장`, false);
+  }
+
+  // ── 오늘 출고 ──
+  async function commitShip(item: OrderItem) {
+    const raw = shipDraft[item.id];
+    if (raw === undefined) return;
+    setShipDraft(prev => { const n = { ...prev }; delete n[item.id]; return n; });
+    const cur = todayShipped.get(item.id) ?? 0;
+    const value = Number(parseDigits(raw) || "0");
+    if (value === cur) return;
+    const max = cur + stockOf(item);
+    if (value > max) { setMsg({ text: `${itemName(item)}: 오늘 출고는 최대 ${max}장 (보유 ${stockOf(item)})`, error: true }); return; }
+    await run(() => shipToday([item.id], value), `오늘 출고 ${value}장: ${itemName(item)}`);
+  }
+
+  function renderRow(item: OrderItem, showDate: boolean) {
+    const rest = remainingOf(item);
+    const received = item.received_quantity ?? 0;
+    const done = rest === 0;
+    const isMisong = item.held_reason === "misong";
+    const isSoldOut = item.held_reason === "sold_out";
+    const shippedToday = todayShipped.get(item.id) ?? 0;
+    const stock = stockOf(item);
+    const recvValue = recvDraft[item.id] ?? (item.received_quantity == null ? "" : String(item.received_quantity));
+    const shipValue = shipDraft[item.id] ?? (shippedToday ? String(shippedToday) : "");
+    const notes = [
+      item.reordered_quantity ? `재주문 ${item.reordered_quantity}` : "",
+      item.skipped_quantity ? `주문 안 함 ${item.skipped_quantity}` : "",
+      isSoldOut ? "품절" : "",
+    ].filter(Boolean).join(" · ");
+    return (
+      <tr key={item.id} className={ws.tr + (done ? " text-gray-500" : "")}>
+        <td className={ws.td + " px-2"}>
+          <div className={"truncate " + (done ? "text-gray-500" : "text-black")} title={item.wholesale_name ? `도매: ${item.wholesale_name}` : undefined}>{itemName(item)}</div>
+          {(showDate || item.is_sample_request || item.reorder_of) && (
+            <div className="flex gap-1.5">
+              {showDate && <span className={ws.sub}>{kstMonthDay(item.created_at)} 주문</span>}
+              {item.reorder_of && <span className={ws.sub}>재주문</span>}
+              {item.is_sample_request && <span className={badge.base + badge.warn}>샘플요청</span>}
+            </div>
+          )}
+        </td>
+        <td className={ws.td + " px-2 truncate"}>{item.variant_label || <span className={ws.empty}>-</span>}</td>
+        <td className={ws.td + " px-2 text-center"}>
+          {item.payment_method === "cash" ? <span className={badge.base + " bg-blue-50 text-blue-800"}>대납</span> : <span className={ws.sub}>이체</span>}
+        </td>
+        <td className={ws.td + " px-2 " + ws.num}>{orderedQtyOf(item)}</td>
+        <td className={ws.td + " border-l border-gray-200"}>
+          <div className="flex items-center gap-1">
+            <input value={recvValue} placeholder="-" inputMode="numeric" aria-label={`${itemName(item)} 입고수량`}
+              title="이 줄(이 날 주문)에 들어온 수량 — 영수증 보고 적으세요"
+              onFocus={e => e.target.select()}
+              onChange={e => setRecvDraft(prev => ({ ...prev, [item.id]: parseDigits(e.target.value) }))}
+              onKeyDown={e => { if (isEnter(e)) e.currentTarget.blur(); }}
+              onBlur={() => commitReceived(item)}
+              disabled={busy}
+              className={ws.inputNum.replace("w-full", "w-12 shrink-0").replace("text-black",
+                item.received_quantity == null ? "text-black" : done ? "text-emerald-700" : "text-orange-700")} />
+            {!done && !isSoldOut && (
+              <button type="button" disabled={busy} onClick={() => saveReceived(item, receivableOf(item)).then(ok => ok && setMsg({ text: `입고 ${receivableOf(item)}장: ${itemName(item)}` }))}
+                title="남은 수량까지 전부 입고" className={ws.btn + tone.normal}>전부</button>
+            )}
+            {done && received > 0 && <span className={badge.base + badge.done}>완료</span>}
+          </div>
+        </td>
+        <td className={ws.td + " px-2 " + ws.num + (rest > 0 ? " text-orange-700" : " text-gray-400")}>{rest > 0 ? rest : "-"}</td>
+        <td className={ws.td}>
+          {rest > 0 && !isSoldOut ? (
+            <div className="flex flex-wrap gap-1">
+              <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item))}
+                title="남은 수량을 오늘 주문서에 새 줄로 (오늘 밤 이미지 복사에 포함)" className={ws.btn + tone.normal}>재주문</button>
+              <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
+                title={isMisong ? "미송 해제 — 처리 필요로 돌아감" : "입금하고 기다림 — 미송 목록으로"}
+                className={ws.btn + (isMisong ? tone.sponsor : tone.off)}>{isMisong ? "미송중" : "미송"}</button>
+              <button type="button" disabled={busy} onClick={() => skip(item)}
+                title="고객 취소 등으로 더 기다리지 않음 — 기록만 남음" className={ws.btn + tone.off}>주문 안 함</button>
+              <button type="button" disabled={busy} onClick={() => setSoldOutFor(item)}
+                title="거래처 품절 — 이 줄 끝내고 상품·컬러 품절 처리" className={ws.btn + tone.off}>품절</button>
+            </div>
+          ) : (
+            <span className={ws.sub}>{notes || ""}</span>
+          )}
+          {rest > 0 && !isSoldOut && notes && <div className={ws.sub + " pt-0.5"}>{notes}</div>}
+        </td>
+        <td className={ws.td + " border-l border-gray-200"}>
+          {item.is_sample_request ? (
+            <span className={ws.sub} title="샘플은 빌린 물건이라 출고·재고가 아닙니다">샘플</span>
+          ) : (
+            <div className="flex items-center gap-1">
+              <input value={shipValue} placeholder="-" inputMode="numeric" aria-label={`${itemName(item)} 오늘 출고`}
+                title="오늘 이 줄에서 나간 장수 (판매). 고치면 오늘 출고만 바뀜"
+                disabled={busy || (stock === 0 && shippedToday === 0)}
+                onFocus={e => e.target.select()}
+                onChange={e => setShipDraft(prev => ({ ...prev, [item.id]: parseDigits(e.target.value) }))}
+                onKeyDown={e => { if (isEnter(e)) e.currentTarget.blur(); }}
+                onBlur={() => commitShip(item)}
+                className={ws.inputNum.replace("w-full", "w-12 shrink-0") + " disabled:bg-gray-50"} />
+              <span className={ws.sub + " tabular-nums whitespace-nowrap"}>
+                {stock > 0 ? `보유 ${stock}` : (item.shipped_quantity ?? 0) > 0 ? `누적 ${item.shipped_quantity}` : ""}
+              </span>
+            </div>
+          )}
+        </td>
+        <td className={ws.td + " px-2"}>
+          <div className={ws.sub + " truncate"} title={item.memo ?? undefined}>{item.memo ?? ""}</div>
+        </td>
+      </tr>
+    );
+  }
+
+  function supplierHeader(key: string, supplier: string, rows: OrderItem[], label: string) {
+    const openRows = rows.filter(i => remainingOf(i) > 0 && i.held_reason !== "sold_out");
+    const restQty = openRows.reduce((a, i) => a + remainingOf(i), 0);
+    return (
+      <tr key={key}>
+        <td colSpan={9} className="px-2 pt-2 pb-1 bg-white border-t border-gray-200">
+          <div className="flex items-center gap-2">
+            <span className={ws.groupTitle}>{supplier}</span>
+            <span className={ws.sub + " tabular-nums"}>{rows.length}줄{restQty > 0 ? ` · 남은 ${restQty}장` : " · 끝"}</span>
+            {openRows.length > 0 && (
+              <>
+                <button type="button" disabled={busy} onClick={() => receiveAll(rows, `${label} ${supplier}`)}
+                  title="영수증에 다 있을 때 — 남은 줄 전부 입고" className={ws.btn + tone.normal}>전부 입고</button>
+                <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`)}
+                  title="안 들어온 것 그대로 다시 주문 — 오늘 주문서에 새 줄로" className={ws.btn + tone.off}>남은 것 전부 재주문</button>
+              </>
+            )}
+          </div>
+        </td>
+      </tr>
+    );
+  }
+
+  const header = (
+    <thead>
+      <tr>
+        <th className={ws.th + " text-left"}>상품명</th>
+        <th className={ws.th + " text-left"}>옵션</th>
+        <th className={ws.th + " text-center"}>결제</th>
+        <th className={ws.th + " text-right"}>주문</th>
+        <th className={ws.th + " text-left border-l border-l-gray-200"}>입고</th>
+        <th className={ws.th + " text-right"}>남음</th>
+        <th className={ws.th + " text-left"}>남은 수량 처리</th>
+        <th className={ws.th + " text-left border-l border-l-gray-200"}>오늘 출고</th>
+        <th className={ws.th + " text-left"}>메모</th>
+      </tr>
+    </thead>
+  );
+  const cols = (
+    <colgroup>
+      <col /><col className="w-[130px]" /><col className="w-[52px]" /><col className="w-[48px]" />
+      <col className="w-[120px]" /><col className="w-[48px]" /><col className="w-[300px]" /><col className="w-[130px]" /><col className="w-[160px]" />
+    </colgroup>
+  );
+
+  return (
+    <div className="space-y-5">
+      <section className="space-y-2">
+        <div className="text-sm text-gray-700">
+          영수증 보고 <b>입고</b> 칸에 들어온 수량 → 남은 수량은 <b>재주문 · 미송 · 주문 안 함 · 품절</b> 중 골라 주세요. 고르기 전까지 이 목록에 남습니다.
+        </div>
+        <div className="overflow-auto max-h-[calc(100vh-230px)] border border-gray-300 rounded-lg">
+          <table className={ws.table + " min-w-[1150px]"}>
+            {cols}
+            {header}
+            <tbody>
+              {dateGroups.length === 0 && (
+                <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-500">입고할 주문이 없습니다 — 남은 수량까지 전부 처리됨</td></tr>
+              )}
+              {dateGroups.map(g => {
+                const opened = isOpenDate(g.date);
+                const label = g.date === today ? "오늘" : formatDateLabel(g.date);
+                const old = g.date < today && g.date < (dateGroups.find(x => x.date < today)?.date ?? "");
+                return (
+                  <Fragment key={g.date}>
+                    <tr>
+                      <td colSpan={9} className={"px-2 py-1.5 border-t " + (old ? "bg-orange-50 border-orange-200" : "bg-sky-50 border-sky-200")}>
+                        <div className="flex items-center gap-2">
+                          <button type="button" onClick={() => setOpen(prev => ({ ...prev, [g.date]: !opened }))} aria-expanded={opened}
+                            className={ws.btn + tone.off + " min-w-[190px] justify-start"}>
+                            {opened ? "▼" : "▶"}&nbsp; {label} 주문 <b className="ml-1 tabular-nums">{g.rows.length}</b>줄
+                          </button>
+                          <span className={ws.sub}>남은 줄 {g.open}</span>
+                          {old && <span className={badge.base + badge.short}>처리 필요</span>}
+                        </div>
+                      </td>
+                    </tr>
+                    {opened && g.sups.map(([supplier, rows]) => (
+                      <Fragment key={`${g.date}-${supplier}`}>
+                        {supplierHeader(`${g.date}-${supplier}-h`, supplier, rows, label)}
+                        {rows.map(item => renderRow(item, false))}
+                      </Fragment>
+                    ))}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="text-sm font-bold text-black">
+          미송 {misongCount}줄 <span className="font-normal text-gray-500">— 입금하고 기다리는 중. 들어오면 입고 칸, 거래처가 취소하면 재주문·주문 안 함</span>
+        </h2>
+        {misongCount > 0 && (
+          <div className="overflow-auto border border-gray-300 rounded-lg">
+            <table className={ws.table + " min-w-[1150px]"}>
+              {cols}
+              {header}
+              <tbody>
+                {misongRows.map(([supplier, rows]) => (
+                  <Fragment key={`m-${supplier}`}>
+                    {supplierHeader(`m-${supplier}-h`, supplier, rows, "미송")}
+                    {rows.map(item => renderRow(item, true))}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {soldOutFor && (
+        <SoldOutDialog item={soldOutFor} items={items} products={products}
+          onClose={() => setSoldOutFor(null)}
+          onDone={res => { const item = soldOutFor; setSoldOutFor(null); setMsg({ text: applySoldOut(res, item, setItems, setProducts) }); }} />
+      )}
+    </div>
+  );
+}
