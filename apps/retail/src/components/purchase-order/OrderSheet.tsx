@@ -22,6 +22,7 @@ import { rememberZigzagNo } from "@/lib/zigzagImport";
 import { loadCounterparties } from "@/lib/accounting";
 
 import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
+import OrderProgress from "@/components/purchase-order/OrderProgress";
 import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem, pendingReceiveCount, saveSortOrders, unholdToToday,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem,
@@ -658,32 +659,6 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     );
   }
 
-  // 진행 칸 (읽기 전용) — 입고·재주문·미송·출고는 입고·출고 화면에서. 여기선 결과만.
-  function renderProgress(item: OrderItem, createdDate: string, rest: number, isHold: boolean, isMisong: boolean) {
-    if (isHold) return <span className={"block px-2 " + ws.empty}>-</span>;
-    const received = item.received_quantity ?? 0;
-    const reordered = item.reordered_quantity ?? 0;
-    const shipped = item.shipped_quantity ?? 0;
-    const stock = stockOf(item);
-    const parts: { text: string; cls: string; title?: string }[] = [];
-    if (received > 0) parts.push({ text: `입고 ${received}`, cls: rest === 0 ? "text-emerald-800" : "text-black" });
-    if (reordered > 0) parts.push({ text: `재주문 ${reordered}`, cls: "text-gray-700", title: "남은 수량을 다른 날 새 줄로 다시 주문함" });
-    if (isMisong && rest > 0) parts.push({ text: `미송 ${rest}`, cls: "text-violet-700", title: "입금하고 기다리는 중 — 입고·출고 화면 미송 목록" });
-    if (shipped > 0) parts.push({ text: `출고 ${shipped}`, cls: "text-gray-700" });
-    if (stock > 0 && !item.is_sample_request) parts.push({ text: `보유 ${stock}`, cls: "text-emerald-700" });
-    const pending = createdDate < today && rest > 0 && !item.held_at;
-    return (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-xs font-semibold tabular-nums">
-        {parts.map(p => <span key={p.text} className={p.cls} title={p.title}>{p.text}</span>)}
-        {pending && (
-          <Link href="/shipping" title="입고·출고 화면에서 남은 수량을 재주문·미송·주문 안 함·품절 중 처리하세요"
-            className="text-orange-700 underline underline-offset-2">처리 필요 {rest}</Link>
-        )}
-        {parts.length === 0 && !pending && <span className={ws.empty}>-</span>}
-      </div>
-    );
-  }
-
   // section = 같은 묶음의 줄들 (rows.map(renderRow) 의 세 번째 인자) — 끌어다 놓기 범위
   function renderRow(item: OrderItem, _index?: number, section?: OrderItem[]) {
     const product = products.find(p => p.id === item.product_id);
@@ -890,7 +865,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           </div>
         </td>
         <td className={ws.td + " border-l border-gray-200"}>
-          {renderProgress(item, createdDate, rest, isHold, isMisong)}
+          <OrderProgress item={item} createdDate={createdDate} today={today} rest={rest} isHold={isHold} isMisong={isMisong} />
         </td>
         <td className={ws.td}>
           <input defaultValue={item.memo ?? ""} placeholder="메모" title={item.memo ?? undefined}
