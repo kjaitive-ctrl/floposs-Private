@@ -59,6 +59,30 @@ function isShippedOut(item: OrderItem) {
   return (item.shipped_quantity ?? 0) > 0 && stockOf(item) === 0;
 }
 
+// 입고 대기 한 날짜의 줄들 → 거래처별 묶음. 거래처는 가나다(미지정 맨 뒤),
+// 거래처 안에서는 같은 상품끼리 붙임 — 상품 순서는 그 상품을 처음 적은 순서, 상품 안은 적은 순서.
+function groupWaitingRows(rows: OrderItem[]): [string, OrderItem[]][] {
+  const bySupplier = new Map<string, OrderItem[]>();
+  for (const item of rows) {
+    const key = (item.supplier_name || "").trim() || "미지정";
+    if (!bySupplier.has(key)) bySupplier.set(key, []);
+    bySupplier.get(key)!.push(item);
+  }
+  const productKey = (i: OrderItem) =>
+    i.product_id ?? `name:${(i.wholesale_name || i.product_name || "").trim()}`;
+  const order = (a: OrderItem, b: OrderItem) =>
+    ((a.sort_order ?? 0) - (b.sort_order ?? 0)) || a.created_at.localeCompare(b.created_at);
+  return Array.from(bySupplier.entries())
+    .sort(([a], [b]) => (a === "미지정" ? 1 : 0) - (b === "미지정" ? 1 : 0) || a.localeCompare(b, "ko"))
+    .map(([supplier, list]) => {
+      const sorted = [...list].sort(order);
+      const first = new Map<string, number>();
+      sorted.forEach((item, idx) => { if (!first.has(productKey(item))) first.set(productKey(item), idx); });
+      sorted.sort((a, b) => (first.get(productKey(a))! - first.get(productKey(b))!) || order(a, b));
+      return [supplier, sorted];
+    });
+}
+
 function formatDateLabel(date: string) {
   return new Date(`${date}T00:00:00+09:00`).toLocaleDateString("ko-KR", {
     timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short",
@@ -495,9 +519,10 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     if (ok) await registerSampleIfReceived(item, item.quantity);
   }
 
-  // 입고 대기 날짜 묶음의 [이 날짜 전부 입고] — 그날 주문 중 남은 줄을 주문수량대로.
-  async function handleReceiveDate(date: string, rows: OrderItem[]) {
-    if (!confirm(`${formatDateLabel(date)} 주문 ${rows.length}줄을 전부 입고 처리할까요?`)) return;
+  // 입고 대기 [이 날짜 전부 입고]·[이 거래처 전부 입고] — 남은 줄을 주문수량대로.
+  async function handleReceiveDate(date: string, rows: OrderItem[], supplier?: string) {
+    const what = `${formatDateLabel(date)} 주문${supplier ? ` ${supplier}` : ""}`;
+    if (!confirm(`${what} ${rows.length}줄을 전부 입고 처리할까요?`)) return;
     let failed = 0;
     for (const item of rows) {
       const ok = await saveStatus(item, receivePatch(item, item.quantity));
@@ -506,7 +531,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     }
     setDraftMsg(failed
       ? { text: `${rows.length - failed}줄 입고, ${failed}줄 실패`, error: true }
-      : { text: `${formatDateLabel(date)} 주문 ${rows.length}줄 전부 입고` });
+      : { text: `${what} ${rows.length}줄 전부 입고` });
   }
 
   async function handleReceivedBlur(item: OrderItem) {
@@ -610,9 +635,12 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       if (!map.has(date)) map.set(date, []);
       map.get(date)!.push(item);
     }
-    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+    // 날짜 안에서 거래처(가나다, 미지정은 맨 뒤) → 같은 상품끼리 모아서(상품은 처음 적은 순서) — 영수증과 대조하기 쉽게
+    return Array.from(map.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, rows]) => [date, groupWaitingRows(rows)] as const);
   }, [items, selectedDate]);
-  const waitingCount = waitingByDate.reduce((sum, [, rows]) => sum + rows.length, 0);
+  const waitingCount = waitingByDate.reduce((sum, [, sups]) => sum + sups.reduce((s, [, rows]) => s + rows.length, 0), 0);
   const [waitOpen, setWaitOpen] = useState<Record<string, boolean>>({});
   function isWaitOpen(date: string, rows: OrderItem[]) {
     return waitOpen[date] ?? rows.some(i => i.received_quantity != null || i.held_reason === "not_received");
@@ -1128,7 +1156,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                   </td>
                 </tr>
               )}
-              {waitingByDate.map(([date, rows]) => {
+              {waitingByDate.map(([date, sups]) => {
+                const rows = sups.flatMap(([, list]) => list);
                 const open = isWaitOpen(date, rows);
                 return (
                   <Fragment key={`wait-${date}`}>
@@ -1146,7 +1175,22 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                         </div>
                       </td>
                     </tr>
-                    {open && rows.map((item, i) => renderRow(item, i, rows))}
+                    {open && sups.map(([supplier, list]) => (
+                      <Fragment key={`wait-${date}-${supplier}`}>
+                        <tr>
+                          <td colSpan={13} className="px-2 py-1 pl-8 bg-white border-t border-sky-100">
+                            <div className="flex items-center gap-3">
+                              <span className={ws.groupTitle}>{supplier}</span>
+                              <span className={ws.sub + " tabular-nums"}>{list.length}줄</span>
+                              <button type="button" onClick={() => handleReceiveDate(date, list, supplier)}
+                                title="이 날짜 이 거래처 주문 중 남은 줄을 주문수량대로 전부 입고"
+                                className={ws.btn + tone.off}>이 거래처 전부 입고</button>
+                            </div>
+                          </td>
+                        </tr>
+                        {list.map((item, i) => renderRow(item, i, list))}
+                      </Fragment>
+                    ))}
                   </Fragment>
                 );
               })}
