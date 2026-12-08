@@ -198,15 +198,60 @@ export async function setCashForecast(tenantId: string, lineId: string, txnDate:
   return error?.message ?? null;
 }
 
-// 상품매입 칸의 "입고로 계산된 금액" (마이그 251 purchase_cash_calc) — 키는 칸과 같은 "줄id:일"
-export async function loadPurchaseCalc(tenantId: string, fromIso: string, toIso: string): Promise<{ map: Map<string, number>; error: string | null }> {
-  const { rows, error } = await fetchAllRows<{ line_item_id: string; txn_date: string; computed_amount: number }>(() => supabase.from("purchase_cash_calc")
-    .select("line_item_id, txn_date, computed_amount")
-    .eq("tenant_id", tenantId).gte("txn_date", fromIso).lte("txn_date", toIso)
-    .order("line_item_id").order("txn_date"));
-  const map = new Map<string, number>();
-  for (const r of rows) map.set(`${r.line_item_id}:${Number(r.txn_date.slice(-2))}`, Number(r.computed_amount));
-  return { map, error };
+// ── 상품매입 칸 = 결제일(pay_on)인 입고 건 합계 (마이그 278). 칸 숫자는 DB 만 씀 ──
+// 입고 건 = 주문 줄 × 입고일 (같은 건은 늘 같은 결제일). 수량은 입고 − 입고 취소.
+export interface PurchaseReceiptRow {
+  item_id: string;
+  received_on: string;
+  pay_on: string;
+  quantity: number;
+  unit_price: number;
+  product_name: string | null;
+  variant_label: string | null;
+  ordered_on: string;   // 주문 줄 만든 시각 (created_at) — 표시용
+}
+
+export async function loadPurchaseReceipts(cpId: string, payOn: string): Promise<{ rows: PurchaseReceiptRow[]; error: string | null }> {
+  type Raw = { item_id: string; received_on: string; pay_on: string; quantity: number; unit_price: number;
+    item: { counterparty_id: string | null; product_name: string | null; variant_label: string | null; created_at: string;
+      payment_method: string | null; is_sample_request: boolean | null } | null };
+  const { data, error } = await supabase.from("po_receipts")
+    .select("item_id, received_on, pay_on, quantity, unit_price, item:purchase_order_items!inner(counterparty_id, product_name, variant_label, created_at, payment_method, is_sample_request)")
+    .eq("pay_on", payOn).eq("item.counterparty_id", cpId)
+    .order("received_on").order("created_at");
+  if (error) return { rows: [], error: error.message };
+  const byKey = new Map<string, PurchaseReceiptRow>();
+  for (const r of (data ?? []) as unknown as Raw[]) {
+    if (!r.item || r.item.payment_method === "cash" || r.item.is_sample_request) continue;   // 대납·샘플은 결제 대상 아님
+    const key = `${r.item_id}|${r.received_on}`;
+    const cur = byKey.get(key);
+    if (cur) { cur.quantity += r.quantity; if (r.quantity > 0) cur.unit_price = Number(r.unit_price); continue; }
+    byKey.set(key, {
+      item_id: r.item_id, received_on: r.received_on, pay_on: r.pay_on, quantity: r.quantity, unit_price: Number(r.unit_price),
+      product_name: r.item.product_name, variant_label: r.item.variant_label, ordered_on: r.item.created_at,
+    });
+  }
+  return { rows: Array.from(byKey.values()).filter(r => r.quantity !== 0), error: null };
+}
+
+// DB 가 계산한 칸 금액 (영수증 나눔 규칙 포함) — 칸 숫자와 다르면 옛(278 전) 기록
+export async function purchaseCellAmount(cpId: string, payOn: string): Promise<number | null> {
+  const { data, error } = await supabase.rpc("po_purchase_cell_amount", { p_cp: cpId, p_pay_on: payOn });
+  return error ? null : Number(data ?? 0);
+}
+
+// 미루기·되돌리기 — 고른 입고 건(주문 줄 × 입고일)의 결제일을 p_to 로
+export async function postponePurchase(cpId: string, fromIso: string, rows: { item_id: string; received_on: string }[], toIso: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_purchase_postpone", {
+    p_cp: cpId, p_from: fromIso, p_item_ids: rows.map(r => r.item_id), p_received_ons: rows.map(r => r.received_on), p_to: toIso,
+  });
+  return error?.message ?? null;
+}
+
+// 입고 건 단가 (결제 전만, 부가세 전 단가)
+export async function setReceiptPrice(itemId: string, receivedOn: string, price: number): Promise<string | null> {
+  const { error } = await supabase.rpc("po_receipt_set_price", { p_item_id: itemId, p_received_on: receivedOn, p_price: price });
+  return error?.message ?? null;
 }
 
 // 소프트 삭제 — 목록/자동완성에서만 빠짐. 이미 연결된 행의 숫자는 그대로 남음(통장 대조로 나중에 다시 맞춤).
