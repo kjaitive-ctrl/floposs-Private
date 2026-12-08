@@ -13,7 +13,7 @@ import Link from "next/link";
 import { styles } from "@/common/styles";
 import { ws } from "@/common/workSheet";
 import { formatComma, parseDigits } from "@/lib/format";
-import { type OrderItem, type OrderProduct, loadOrderItems, loadOrderProducts, remainingOf, shipItems, shipToday, cancelShipment, moveStock, updateStockMove } from "@/lib/purchaseOrder";
+import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, remainingOf, shipItems, shipToday, cancelShipment, moveStock, updateStockMove } from "@/lib/purchaseOrder";
 import ReceivingPanel from "@/components/shipping/ReceivingPanel";
 import {
   type ClaimRow, type ShipmentRow, type StockGroup, type StockMoveRow,
@@ -47,6 +47,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const [products, setProducts] = useState<OrderProduct[]>([]);
   // 오늘 판매 출고 (줄별 합계) — 오늘 판매 칸 표시용
   const [todayShipments, setTodayShipments] = useState<ShipmentRow[]>([]);
+  const [prepayments, setPrepayments] = useState<Prepayment[]>([]);
   const [todayDrafts, setTodayDrafts] = useState<Record<string, string>>({});
   const [items, setItems] = useState<OrderItem[]>([]);
   const [claims, setClaims] = useState<ClaimRow[]>([]);
@@ -69,17 +70,18 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const reload = useCallback(async () => {
     const from = new Date(`${month}-01T00:00:00+09:00`).toISOString();
     const dayStart = new Date(`${todayKst()}T00:00:00+09:00`).toISOString();
-    const [its, cl, sh, mv, dp, td] = await Promise.all([
+    const [its, cl, sh, mv, dp, td, pp] = await Promise.all([
       loadOrderItems(tenantId), loadClaims(tenantId), loadShipments(tenantId, from), loadStockMoves(tenantId), loadDepositBalances(tenantId),
-      loadShipments(tenantId, dayStart),
+      loadShipments(tenantId, dayStart), loadPrepayments(tenantId),
     ]);
+    setPrepayments(pp.list);
     setTodayShipments(td.list);
     setItems(its);
     setClaims(cl.list);
     setShipments(sh.list);
     setMoves(mv.list);
     setDeposits(dp.list);
-    const err = cl.error ?? sh.error ?? mv.error ?? dp.error;
+    const err = cl.error ?? sh.error ?? mv.error ?? dp.error ?? pp.error;
     if (err) setMsg({ text: `불러오기 실패: ${err}`, error: true });
     setLoading(false);
   }, [tenantId, month]);
@@ -271,7 +273,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
         <div className="text-sm text-gray-500">불러오는 중…</div>
       ) : tab === "receive" ? (
         <ReceivingPanel items={items} setItems={setItems} products={products} setProducts={setProducts}
-          todayShipped={todayShipped} reload={reload} setMsg={setMsg} search={search} />
+          todayShipped={todayShipped} prepayments={prepayments} reload={reload} setMsg={setMsg} search={search} />
       ) : tab === "ship" ? (
         <section className="space-y-2">
           <div className="flex items-center gap-3 text-sm text-gray-700">

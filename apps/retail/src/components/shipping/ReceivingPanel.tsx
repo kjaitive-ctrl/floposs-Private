@@ -6,14 +6,16 @@
 //       [재주문] 오늘 주문서에 새 줄로 / [미송] 입금하고 기다림 / [주문 안 함] 기록만 남기고 끝 / [품절]
 //     처리 안 하면 그 날짜 묶음이 계속 남아 있음 (= 처리 필요).
 //   - 오늘 출고 칸 = 오늘 이 줄에서 나간 판매 장수 (po_ship_today). 지난 날 출고는 출고 이력에서 취소.
-//   - 미송 목록: 입금하고 기다리는 줄 — 들어오면 입고 칸, 거래처가 취소하면 [재주문]/[주문 안 함].
+//   - 미송 (280): 창에서 수량·단가·결제일 → 선결제 기록 + 결제일 상품매입 칸. 들어오면 입고 칸(다시 결제 안 됨),
+//     거래처가 취소하면 [미송 취소] → 결제 전이면 칸에서 빠짐 / 결제 끝났으면 거래처 예치금. 그 뒤 [재주문]/[주문 안 함].
 import { Fragment, useMemo, useState } from "react";
 import { ws, tone, badge } from "@/common/workSheet";
-import { parseDigits } from "@/lib/format";
+import { formatComma, parseDigits } from "@/lib/format";
 import {
   type OrderItem, type OrderProduct, stockOf, remainingOf, orderedQtyOf, receivableOf,
-  updateOrderItem, reorderItems, skipItem, shipToday, receiveSample,
+  type Prepayment, updateOrderItem, reorderItems, skipItem, shipToday, receiveSample, cancelMisong,
 } from "@/lib/purchaseOrder";
+import MisongDialog from "@/components/shipping/MisongDialog";
 import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
 import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
@@ -63,12 +65,13 @@ function isOpen(item: OrderItem) {
   return remainingOf(item) > 0 && !item.held_reason;
 }
 
-export default function ReceivingPanel({ items, setItems, products, setProducts, todayShipped, reload, setMsg, search }: {
+export default function ReceivingPanel({ items, setItems, products, setProducts, todayShipped, prepayments, reload, setMsg, search }: {
   items: OrderItem[];
   setItems: SetItems;
   products: OrderProduct[];
   setProducts: SetProducts;
   todayShipped: Map<string, number>;   // 줄별 오늘 판매 출고 장수
+  prepayments: Prepayment[];           // 미송 선결제 기록 (마이그 280)
   reload: () => Promise<void>;
   setMsg: (m: { text: string; error?: boolean } | null) => void;
   search: string;
@@ -79,6 +82,21 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
   const [shipDraft, setShipDraft] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [soldOutFor, setSoldOutFor] = useState<OrderItem | null>(null);
+  const [misongFor, setMisongFor] = useState<OrderItem | null>(null);
+
+  // 줄별 살아있는 선결제 (취소·예치금 전환분 뺀 수량)
+  const prepayByItem = useMemo(() => {
+    const m = new Map<string, { qty: number; payOn: string[] }>();
+    for (const p of prepayments) {
+      const live = p.quantity - p.cancelled_quantity - p.refunded_quantity;
+      if (live <= 0) continue;
+      const cur = m.get(p.item_id) ?? { qty: 0, payOn: [] };
+      cur.qty += live;
+      if (!cur.payOn.includes(p.pay_on)) cur.payOn.push(p.pay_on);
+      m.set(p.item_id, cur);
+    }
+    return m;
+  }, [prepayments]);
 
   const q = search.trim().toLowerCase();
   const matches = (i: OrderItem) => !q || [i.product_name, i.wholesale_name, i.variant_label, i.supplier_name]
@@ -184,15 +202,23 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     }, `재주문: ${label} ${qty}장 → 오늘 주문서 (이미지 복사로 보내세요)`);
   }
 
+  // [미송] → 창(수량·단가·결제일) → 선결제 기록 + 결제일 상품매입 칸. [미송 취소] → 결제 전이면 칸에서 빠짐, 결제 끝났으면 예치금.
   function toggleMisong(item: OrderItem) {
-    const on = item.held_reason !== "misong";
-    if (!on && !confirm(`${itemName(item)} 미송을 풀까요? 처리 필요로 돌아갑니다.`)) return;
-    const patch = on ? { held_at: new Date().toISOString(), held_reason: "misong" as const } : { held_at: null, held_reason: null };
+    if (item.held_reason !== "misong") { setMisongFor(item); return; }
+    const pp = prepayByItem.get(item.id);
+    const detail = pp ? `
+
+선결제 ${pp.qty}장 (결제일 ${pp.payOn.map(d => d.slice(5).replace("-", "/")).join(", ")})
+- 결제 전(마감 안 한 날)이면 상품매입 칸에서 빠집니다
+- 이미 결제한 날이면 안 들어온 만큼 거래처 예치금으로 남습니다` : "";
+    if (!confirm(`${itemName(item)} 미송을 취소할까요? 처리 필요로 돌아갑니다.${detail}`)) return;
+    let text = "";
     run(async () => {
-      const error = await updateOrderItem(item.id, patch);
-      if (!error) patchLocal(item.id, patch);
-      return error;
-    }, on ? `미송: ${itemName(item)} ${remainingOf(item)}장 — 아래 미송 목록에서 기다립니다` : `미송 해제: ${itemName(item)}`, false);
+      const res = await cancelMisong(item.id);
+      if (res.error) return res.error;
+      text = `미송 취소: ${itemName(item)}` + (res.cancelled ? ` · 선결제 ${res.cancelled}장 취소` : "") + (res.deposit ? ` · 예치금 +${formatComma(res.deposit)}원` : "");
+      return null;
+    }, "").then(ok => { if (ok) setMsg({ text }); });
   }
 
   function skip(item: OrderItem) {
@@ -231,6 +257,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     const done = rest === 0;
     const isMisong = item.held_reason === "misong";
     const isSoldOut = item.held_reason === "sold_out";
+    const prepay = prepayByItem.get(item.id);
     const shippedToday = todayShipped.get(item.id) ?? 0;
     const stock = stockOf(item);
     const recvValue = recvDraft[item.id] ?? (item.received_quantity == null ? "" : String(item.received_quantity));
@@ -239,6 +266,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
       item.reordered_quantity ? `재주문 ${item.reordered_quantity}` : "",
       item.skipped_quantity ? `주문 안 함 ${item.skipped_quantity}` : "",
       isSoldOut ? "품절" : "",
+      prepay ? `선결제 ${prepay.qty}장 · ${prepay.payOn.map(d => d.slice(5).replace("-", "/")).join(", ")} 결제` : "",
     ].filter(Boolean).join(" · ");
     return (
       <tr key={item.id} className={ws.tr + (done ? " text-gray-500" : "")}>
@@ -282,8 +310,8 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
               <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item))}
                 title="남은 수량을 오늘 주문서에 새 줄로 (오늘 밤 이미지 복사에 포함)" className={ws.btn + tone.normal}>재주문</button>
               <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
-                title={isMisong ? "미송 해제 — 처리 필요로 돌아감" : "입금하고 기다림 — 미송 목록으로"}
-                className={ws.btn + (isMisong ? tone.sponsor : tone.off)}>{isMisong ? "미송중" : "미송"}</button>
+                title={isMisong ? "미송 취소 — 결제 전이면 칸에서 빠지고, 결제 끝났으면 예치금으로" : "먼저 결제하고 기다림 — 결제일 상품매입 칸에 더해짐"}
+                className={ws.btn + (isMisong ? tone.sponsor : tone.off)}>{isMisong ? "미송 취소" : "미송"}</button>
               <button type="button" disabled={busy} onClick={() => skip(item)}
                 title="고객 취소 등으로 더 기다리지 않음 — 기록만 남음" className={ws.btn + tone.off}>주문 안 함</button>
               <button type="button" disabled={busy} onClick={() => setSoldOutFor(item)}
@@ -432,6 +460,11 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
           </div>
         )}
       </section>
+
+      {misongFor && (
+        <MisongDialog item={misongFor} name={itemName(misongFor)} onClose={() => setMisongFor(null)}
+          onDone={text => { setMisongFor(null); run(async () => null, "").then(() => setMsg({ text })); }} />
+      )}
 
       {soldOutFor && (
         <SoldOutDialog item={soldOutFor} items={items} products={products}

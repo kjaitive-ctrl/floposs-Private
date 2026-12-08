@@ -3,12 +3,14 @@
 // 상품매입 칸(거래처 × 결제일)을 누르면 뜨는 입고 건 목록 — 마이그 278.
 // 칸 숫자는 DB 가 입고 건으로 계산해 씀. 여기서 하는 일 = 고른 건 미루기(결제일 바꾸기)·결제 전 건 단가 고치기.
 // 금액 = 영수증(거래처 × 입고일) 단위 ×1.1·10원 버림. 나눠 미루면 마지막 결제일이 남은 금액 (DB 규칙).
+// 미송 선결제(마이그 280)도 결제일 칸에 들어감 — 아래 따로 보여주고 결제일만 옮길 수 있음.
 import { useCallback, useEffect, useState } from "react";
 import { styles } from "@/common/styles";
 import { formatComma, parseDigits } from "@/lib/format";
 import { kstMonthDay } from "@/lib/kst";
 import {
   loadPurchaseReceipts, purchaseCellAmount, postponePurchase, setReceiptPrice, type PurchaseReceiptRow,
+  loadCellPrepayments, setPrepayPayOn, type PrepayRow,
 } from "@/lib/accounting";
 
 interface Props {
@@ -38,12 +40,15 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
   const [toDate, setToDate] = useState(() => nextDay(payOn));
   const [busy, setBusy] = useState(false);
   const [prices, setPrices] = useState<Record<string, string>>({});
+  const [prepays, setPrepays] = useState<PrepayRow[]>([]);
+  const [prepayTo, setPrepayTo] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [res, amt] = await Promise.all([loadPurchaseReceipts(cpId, payOn), purchaseCellAmount(cpId, payOn)]);
+    const [res, amt, pre] = await Promise.all([loadPurchaseReceipts(cpId, payOn), purchaseCellAmount(cpId, payOn), loadCellPrepayments(cpId, payOn)]);
     setRows(res.rows);
-    setErr(res.error);
+    setPrepays(pre.rows);
+    setErr(res.error ?? pre.error);
     setDbAmount(amt);
     setPicked(new Set(res.rows.map(keyOf)));
     setPrices(Object.fromEntries(res.rows.map(r => [keyOf(r), String(r.unit_price)])));
@@ -64,6 +69,17 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
     if (pickedRows.length === 0 || !toDate || toDate === payOn) return;
     setBusy(true);
     const e = await postponePurchase(cpId, payOn, pickedRows, toDate);
+    setBusy(false);
+    if (e) { setErr(e); return; }
+    onChanged();
+    await load();
+  }
+
+  async function movePrepay(r: PrepayRow) {
+    const to = prepayTo[r.id] ?? nextDay(payOn);
+    if (!to || to === payOn) return;
+    setBusy(true);
+    const e = await setPrepayPayOn(r.id, to);
     setBusy(false);
     if (e) { setErr(e); return; }
     onChanged();
@@ -108,7 +124,7 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
             </div>
           )}
           {loading ? <p className="text-xs text-gray-600">불러오는 중…</p>
-            : rows.length === 0 ? <p className="text-xs text-gray-600">이 날 결제할 입고 건이 없어요.</p>
+            : rows.length === 0 ? <p className="text-xs text-gray-600">{prepays.length > 0 ? "이 날 결제할 입고 건은 없어요 (아래 미송 선결제만)." : "이 날 결제할 입고 건이 없어요."}</p>
             : (
               <table className="w-full text-xs text-black table-fixed">
                 <colgroup>
@@ -162,6 +178,33 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
                 </tbody>
               </table>
             )}
+          {!loading && prepays.length > 0 && (
+            <div className="mt-3">
+              <div className="text-xs font-semibold text-violet-800">미송 선결제 — 물건보다 돈 먼저 (입고되면 그 수량은 다시 안 잡힘)</div>
+              <table className="w-full text-xs text-black table-fixed mt-1">
+                <colgroup><col /><col style={{ width: 52 }} /><col style={{ width: 80 }} /><col style={{ width: 90 }} /><col style={{ width: 170 }} /></colgroup>
+                <tbody>
+                  {prepays.map(r => (
+                    <tr key={r.id} className="border-b border-gray-100">
+                      <td className="py-1 truncate">{r.product_name ?? "(상품 없음)"}{r.variant_label ? <span className="text-gray-600"> · {r.variant_label}</span> : null}</td>
+                      <td className="text-right py-1">{r.quantity}</td>
+                      <td className="text-right py-1">{formatComma(String(r.unit_price))}</td>
+                      <td className="text-right py-1 pr-1">{formatComma(String(r.quantity * r.unit_price))}</td>
+                      <td className="py-1 text-right">
+                        {!closed && (
+                          <span className="inline-flex items-center gap-1">
+                            <input type="date" value={prepayTo[r.id] ?? nextDay(payOn)} onChange={e => setPrepayTo(p => ({ ...p, [r.id]: e.target.value }))}
+                              className={styles.inputSm} />
+                            <button type="button" className={styles.btnSecondary} disabled={busy} onClick={() => movePrepay(r)}>옮기기</button>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <div className={styles.modalFooter + " items-center"}>

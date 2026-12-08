@@ -143,6 +143,43 @@ export async function skipItem(itemId: string, quantity: number): Promise<string
   return error?.message ?? null;
 }
 
+// ── 미송 선결제 (마이그 280) ──
+// [미송] = 돈 먼저. 금액 = 수량 × 단가 ×1.1 → 결제일 상품매입 칸 (대량이체 엑셀). 입고되면 그 수량은 다시 안 잡힘.
+export interface Prepayment {
+  id: string;
+  item_id: string;
+  quantity: number;
+  unit_price: number;
+  pay_on: string;
+  cancelled_quantity: number;
+  refunded_quantity: number;
+  created_at: string;
+}
+
+export async function loadPrepayments(tenantId: string): Promise<{ list: Prepayment[]; error: string | null }> {
+  const { rows, error } = await fetchAllRows<Prepayment>(() => supabase.from("po_prepayments")
+    .select("id, item_id, quantity, unit_price, pay_on, cancelled_quantity, refunded_quantity, created_at")
+    .eq("tenant_id", tenantId).order("created_at").order("id"));
+  return { list: rows.map(r => ({ ...r, unit_price: Number(r.unit_price) })), error };
+}
+
+export async function misongItem(itemId: string, quantity: number, unitPrice: number, payOn: string, memo?: string):
+  Promise<{ amount: number; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_misong", {
+    p_item_id: itemId, p_quantity: quantity, p_unit_price: unitPrice, p_pay_on: payOn, p_memo: memo ?? null,
+  });
+  if (error) return { amount: 0, error: error.message };
+  return { amount: Number((data as { amount: number }).amount ?? 0), error: null };
+}
+
+// [미송 취소] 안 들어온 선결제 전부 — 결제 전이면 칸에서 빠지고, 결제 끝났으면 거래처 예치금으로
+export async function cancelMisong(itemId: string): Promise<{ cancelled: number; deposit: number; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_misong_cancel", { p_item_id: itemId });
+  if (error) return { cancelled: 0, deposit: 0, error: error.message };
+  const r = data as { cancelled_quantity: number; deposit: number };
+  return { cancelled: r.cancelled_quantity ?? 0, deposit: Number(r.deposit ?? 0), error: null };
+}
+
 // 출고 칸 = 오늘 판매 출고 장수. 적은 숫자로 오늘 합계를 맞춤 (늘리면 출고, 줄이면 오늘 것만 취소).
 export async function shipToday(itemIds: string[], quantity: number): Promise<string | null> {
   const { error } = await supabase.rpc("po_ship_today", { p_item_ids: itemIds, p_quantity: quantity });

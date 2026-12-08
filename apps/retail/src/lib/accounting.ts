@@ -218,6 +218,7 @@ export async function loadPurchaseReceipts(cpId: string, payOn: string): Promise
   const { data, error } = await supabase.from("po_receipts")
     .select("item_id, received_on, pay_on, quantity, unit_price, item:purchase_order_items!inner(counterparty_id, product_name, variant_label, created_at, payment_method, is_sample_request)")
     .eq("pay_on", payOn).eq("item.counterparty_id", cpId)
+    .is("prepayment_id", null)   // 미송 선결제로 이미 낸 입고는 결제 대상 아님 (마이그 280)
     .order("received_on").order("created_at");
   if (error) return { rows: [], error: error.message };
   const byKey = new Map<string, PurchaseReceiptRow>();
@@ -251,6 +252,36 @@ export async function postponePurchase(cpId: string, fromIso: string, rows: { it
 // 입고 건 단가 (결제 전만, 부가세 전 단가)
 export async function setReceiptPrice(itemId: string, receivedOn: string, price: number): Promise<string | null> {
   const { error } = await supabase.rpc("po_receipt_set_price", { p_item_id: itemId, p_received_on: receivedOn, p_price: price });
+  return error?.message ?? null;
+}
+
+// ── 미송 선결제 (마이그 280) — 결제일 칸에 입고 건과 같이 들어감 ──
+export interface PrepayRow {
+  id: string;
+  item_id: string;
+  quantity: number;           // 선결제 수량 − 결제 전 취소분 (= 칸에 들어간 수량)
+  unit_price: number;
+  pay_on: string;
+  product_name: string | null;
+  variant_label: string | null;
+}
+
+export async function loadCellPrepayments(cpId: string, payOn: string): Promise<{ rows: PrepayRow[]; error: string | null }> {
+  type Raw = { id: string; item_id: string; quantity: number; cancelled_quantity: number; unit_price: number; pay_on: string;
+    item: { counterparty_id: string | null; product_name: string | null; variant_label: string | null; payment_method: string | null; is_sample_request: boolean | null } | null };
+  const { data, error } = await supabase.from("po_prepayments")
+    .select("id, item_id, quantity, cancelled_quantity, unit_price, pay_on, item:purchase_order_items!inner(counterparty_id, product_name, variant_label, payment_method, is_sample_request)")
+    .eq("pay_on", payOn).eq("item.counterparty_id", cpId).order("created_at");
+  if (error) return { rows: [], error: error.message };
+  const rows = ((data ?? []) as unknown as Raw[])
+    .filter(r => r.item && r.item.payment_method !== "cash" && !r.item.is_sample_request && r.quantity - r.cancelled_quantity > 0)
+    .map(r => ({ id: r.id, item_id: r.item_id, quantity: r.quantity - r.cancelled_quantity, unit_price: Number(r.unit_price), pay_on: r.pay_on,
+      product_name: r.item!.product_name, variant_label: r.item!.variant_label }));
+  return { rows, error: null };
+}
+
+export async function setPrepayPayOn(prepaymentId: string, toIso: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_prepay_set_pay_on", { p_prepayment_id: prepaymentId, p_to: toIso });
   return error?.message ?? null;
 }
 
