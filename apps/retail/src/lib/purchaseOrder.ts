@@ -259,6 +259,14 @@ export async function updateOrderItemAndRead(id: string, patch: OrderItemPatch):
   return { row: data, error: null };
 }
 
+// 상품 공급가(현재) — 주문에서 단가를 올렸을 때 "상품 공급가도" 고르면. 바뀐 기록은 DB 트리거가 가격 이력에 남김 (마이그 207)
+export async function setProductSupplyPrice(productId: string, price: number): Promise<string | null> {
+  const { error } = await supabase.from("products")
+    .update({ wholesale_price_current: price, updated_at: new Date().toISOString() }).eq("id", productId);
+  if (error) console.error("setProductSupplyPrice:", error);
+  return error?.message ?? null;
+}
+
 export async function updateOrderItem(id: string, patch: OrderItemPatch): Promise<string | null> {
   const { error } = await supabase.from("purchase_order_items").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) console.error("updateOrderItem:", error);

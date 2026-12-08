@@ -11,8 +11,11 @@ const stockOf = i => i.is_sample_request ? 0 : Math.max(0, (i.received_quantity 
 const itemStock = Object.fromEntries(items.map(i => [i.id, { stock: stockOf(i), cp: i.counterparty_id, price: i.unit_price, qty: i.quantity, recv: i.received_quantity ?? 0 }]));
 const skuStock = {};
 for (const i of items) { const k = `${i.product_id ?? "-"}|${(i.variant_label ?? "").trim()}`; skuStock[k] = (skuStock[k] ?? 0) + stockOf(i); }
-const calc = await all("purchase_cash_calc", "line_item_id,txn_date,computed_amount", q => q.order("txn_date").order("line_item_id"));
-const purchase = Object.fromEntries(calc.map(c => [`${c.txn_date}|${c.line_item_id}`, Number(c.computed_amount)]));
+// 상품매입 칸 (마이그 278 부터 DB 가 입고 건으로 씀 — purchase_cash_calc 는 279 에서 지움)
+const pLines = await all("cash_line_items", "id", q => q.eq("kind", "purchase"));
+const pIds = new Set(pLines.map(l => l.id));
+const calc = (await all("cash_entries", "line_item_id,txn_date,amount", q => q.order("txn_date").order("line_item_id"))).filter(e => pIds.has(e.line_item_id));
+const purchase = Object.fromEntries(calc.map(c => [`${c.txn_date}|${c.line_item_id}`, Number(c.amount)]));
 const ss = await all("supplier_sales", "retail_supplier_id,counterparty_id,sold_total");
 const ps = await all("product_sales", "product_id,sold_total");
 const snap = {

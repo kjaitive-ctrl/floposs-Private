@@ -25,7 +25,7 @@ import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOut
 import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem,
-  releaseSoldOut, restockProduct,
+  releaseSoldOut, restockProduct, setProductSupplyPrice,
 } from "@/lib/purchaseOrder";
 import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
@@ -378,6 +378,30 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
     if (error) { setStatusErr(`주문 안 함 실패: ${error}`); return; }
     patchLocal(item.id, { skipped_quantity: skipped + qty });
     setDraftMsg({ text: `주문 안 함: ${name} ${qty}장${qty < rest ? ` (나머지 ${rest - qty}장은 주문)` : ""}` });
+  }
+
+  // 단가 저장. 상품 공급가와 다르면 상품도 바꿀지 물음 (거래처 인상 = 다음 주문부터 새 가격, 가격 이력 207 에 남음)
+  // 회계: 결제 전 입고 건은 DB 가 새 단가로 다시 계산, 결제 끝난 건은 그대로 (마이그 278)
+  const priceAtFocus = useRef<number | null>(null);
+  async function handlePriceBlur(item: OrderItem) {
+    const price = item.unit_price ?? 0;
+    const before = priceAtFocus.current;
+    priceAtFocus.current = null;
+    if (before !== null && before === price) return;
+    const error = await updateOrderItem(item.id, { unit_price: price });
+    if (error) {
+      if (before !== null) patchLocal(item.id, { unit_price: before });
+      setStatusErr(`단가 저장 실패: ${error}`);
+      return;
+    }
+    const product = item.product_id ? products.find(p => p.id === item.product_id) : null;
+    if (!product || price <= 0 || product.effective_price === price) return;
+    const name = product.consumer_name || product.wholesale_name || "이 상품";
+    if (!confirm(`${name} 상품 공급가도 ${formatComma(product.effective_price)}원 → ${formatComma(price)}원으로 바꿀까요?\n\n확인 = 상품 공급가도 (다음 주문부터 이 가격, 가격 이력에 남음)\n취소 = 이번 주문만`)) return;
+    const perr = await setProductSupplyPrice(product.id, price);
+    if (perr) { setStatusErr(`상품 공급가 저장 실패: ${perr}`); return; }
+    setProducts(prev => prev.map(p => p.id === product.id ? { ...p, effective_price: price } : p));
+    setDraftMsg({ text: `${name} 공급가 ${formatComma(price)}원으로 바꿈 — 다음 주문부터 적용` });
   }
 
   // 반품·교환·수거·메모·보류 저장 — 실패하면 화면을 되돌리고 알려줌.
@@ -800,9 +824,10 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </td>
         <td className={ws.td}>
           <input value={formatComma(item.unit_price ?? "")} placeholder="0" inputMode="numeric"
+            onFocus={() => { priceAtFocus.current = item.unit_price ?? 0; }}
             onChange={e => patchLocal(item.id, { unit_price: Number(parseDigits(e.target.value) || "0") })}
             onKeyDown={blurOnEnter}
-            onBlur={() => updateOrderItem(item.id, { unit_price: item.unit_price ?? 0 })}
+            onBlur={() => handlePriceBlur(item)}
             className={ws.inputNum} />
         </td>
         <td className={ws.td + " px-2 " + ws.num}>{formatComma(subtotal)}</td>
