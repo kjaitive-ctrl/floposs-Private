@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseRouteClient } from "@/lib/supabase-server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { exchangeCodeForToken, tokenExpiryIso } from "@/lib/cafe24";
+import { exchangeCodeForToken, tokenExpiryIso, clearCafe24Failure } from "@/lib/cafe24";
 
 // 카페24 OAuth 콜백. code + state 수신 → CSRF 검증 → 토큰 교환 → tenant_cafe24_tokens 박제.
 // tenant_id 는 같은 브라우저 세션(쿠키)에서 복원. mall_id 는 authorize 때 심은 쿠키.
@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
       scope: (t.scopes ?? []).join(","),
       updated_at: new Date().toISOString(),
     }, { onConflict: "retail_tenant_id" });
+    await clearCafe24Failure(tenantId); // 끊김 표시 지우기 (마이그275 칸, 실패해도 무시)
   } catch (e) {
     console.error("cafe24 callback:", e);
     return NextResponse.redirect(`${origin}/dashboard/settings?cafe24=error`);

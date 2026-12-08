@@ -142,23 +142,66 @@ export async function getValidTokenForTenant(tenantId: string, forceRefresh = fa
     return last ? { mall_id: last.mall_id, access_token: last.access_token } : null;
   }
 
+  let t: Cafe24Token;
   try {
-    const t = await refreshAccessToken(data.mall_id, data.refresh_token);
-    const exp = tokenExpiryIso(t);
-    await db.from("tenant_cafe24_tokens").update({
-      access_token: t.access_token,
-      expires_at: exp.expires_at,
-      ...(exp.refresh_expires_at ? { refresh_expires_at: exp.refresh_expires_at } : {}),
-      ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
-      updated_at: new Date().toISOString(),
-    }).eq("retail_tenant_id", tenantId);
-    return { mall_id: data.mall_id, access_token: t.access_token };
-  } catch {
-    // refresh token 자체가 만료/무효 → 재연동 필요. 자리는 풀어 둠
+    t = await refreshAccessToken(data.mall_id, data.refresh_token);
+  } catch (e) {
+    // 갱신 실패 → 카페24 오류 그대로 기록(설정 화면에 표시). 자리는 풀어 둠 → 다음 요청이 다시 시도
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("cafe24 refresh failed:", msg);
     await db.from("tenant_cafe24_tokens").update({ updated_at: data.updated_at }).eq("retail_tenant_id", tenantId).eq("updated_at", lockIso);
+    await recordTokenError(tenantId, `갱신 실패: ${msg}`, true);
     return null;
   }
+
+  // ⚠️ 카페24는 갱신하는 순간 옛 refresh token 을 폐기함 → 새 토큰 저장이 실패하면 DB엔 죽은 키만 남아 연동이 끊김.
+  //    저장 결과를 확인하고 몇 번 다시 시도 (2026-12-08)
+  const exp = tokenExpiryIso(t);
+  const row = {
+    access_token: t.access_token,
+    expires_at: exp.expires_at,
+    ...(exp.refresh_expires_at ? { refresh_expires_at: exp.refresh_expires_at } : {}),
+    ...(t.refresh_token ? { refresh_token: t.refresh_token } : {}),
+    updated_at: new Date().toISOString(),
+  };
+  let saveErr = "";
+  for (let i = 0; i < 4; i++) {
+    const { data: saved, error } = await db.from("tenant_cafe24_tokens").update(row)
+      .eq("retail_tenant_id", tenantId).select("retail_tenant_id");
+    if (!error && saved?.length) { saveErr = ""; break; }
+    saveErr = error ? error.message : "저장된 줄 없음";
+    await new Promise(r => setTimeout(r, 500 * (i + 1)));
+  }
+  if (saveErr) {
+    console.error("cafe24 token save failed:", saveErr);
+    await recordTokenError(tenantId, `새 토큰 저장 실패(곧 끊길 수 있음): ${saveErr}`, false);
+  } else {
+    await clearTokenFailure(tenantId);
+  }
+  return { mall_id: data.mall_id, access_token: t.access_token };
 }
+
+// 오류 기록 (마이그275 칸). 칸이 없거나 실패해도 토큰 처리엔 영향 없게 따로 저장하고 오류는 무시.
+async function recordTokenError(tenantId: string, message: string, broken: boolean) {
+  const now = new Date().toISOString();
+  try {
+    await _admin().from("tenant_cafe24_tokens").update({
+      last_error: message.slice(0, 1000),
+      last_error_at: now,
+      ...(broken ? { refresh_failed_at: now } : {}),
+    }).eq("retail_tenant_id", tenantId);
+  } catch { /* 기록 실패는 무시 */ }
+}
+
+async function clearTokenFailure(tenantId: string) {
+  try {
+    await _admin().from("tenant_cafe24_tokens").update({ refresh_failed_at: null })
+      .eq("retail_tenant_id", tenantId).not("refresh_failed_at", "is", null);
+  } catch { /* 무시 */ }
+}
+
+// 재연동(콜백) 성공 시 끊김 표시 지우기
+export const clearCafe24Failure = clearTokenFailure;
 
 // Admin API 호출 (Bearer + 버전 헤더). path 예: "products", "categories"
 export async function cafe24Api<T = unknown>(

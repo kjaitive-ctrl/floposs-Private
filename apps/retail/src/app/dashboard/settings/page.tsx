@@ -32,6 +32,9 @@ type Cafe24Status = {
   mall_id: string | null;
   expires_at?: string | null;
   updated_at?: string | null;
+  last_error?: string | null;
+  last_error_at?: string | null;
+  refresh_failed_at?: string | null;
 };
 
 const PAYMENT_LABEL: Record<PaymentMethod, string> = {
@@ -779,7 +782,11 @@ export default function SettingsPage() {
           <div className={`${styles.card} mt-4`}>
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-bold text-black">카페24 연동</h2>
-              {cafe24Status?.connected ? (
+              {cafe24Status?.connected && cafe24Status.refresh_failed_at ? (
+                <span className="text-[11px] px-2 py-0.5 bg-red-50 text-red-600 border border-red-200 rounded-full font-medium">
+                  연결 끊김
+                </span>
+              ) : cafe24Status?.connected ? (
                 <span className="text-[11px] px-2 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded-full font-medium">
                   연동됨
                 </span>
@@ -803,6 +810,19 @@ export default function SettingsPage() {
                     · 마지막 연동 {new Date(cafe24Status.updated_at).toLocaleDateString("ko-KR")}
                   </span>
                 )}
+              </div>
+            )}
+
+            {/* 끊김 기록 (마이그275) — 끊긴 상태면 빨간색, 지난 기록이면 회색 */}
+            {cafe24Status?.connected && cafe24Status.last_error && (
+              <div className={`text-[11px] rounded px-3 py-2 mb-3 break-all ${cafe24Status.refresh_failed_at ? "bg-red-50 text-red-700" : "bg-gray-50 text-gray-500"}`}>
+                <span className="font-medium">
+                  {cafe24Status.refresh_failed_at ? "연결 끊김 — 아래에서 재연동 해주세요" : "최근 끊김 기록"}
+                </span>
+                {cafe24Status.last_error_at && (
+                  <span className="ml-2">{new Date(cafe24Status.last_error_at).toLocaleString("ko-KR")}</span>
+                )}
+                <div className="mt-0.5 font-mono">{cafe24Status.last_error}</div>
               </div>
             )}
 
