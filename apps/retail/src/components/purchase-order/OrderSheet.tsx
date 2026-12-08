@@ -23,7 +23,7 @@ import { loadCounterparties } from "@/lib/accounting";
 
 import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
 import {
-  type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem,
+  type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem, pendingReceiveCount, saveSortOrders, unholdToToday,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem,
   releaseSoldOut, restockProduct, setProductSupplyPrice,
 } from "@/lib/purchaseOrder";
@@ -330,21 +330,16 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
       .map(i => changes.has(i.id) ? { ...i, sort_order: changes.get(i.id)! } : i)
       .sort((a, b) => (a.sort_order - b.sort_order) || a.created_at.localeCompare(b.created_at)));
     setStatusErr(null);
-    const now = new Date().toISOString();
-    const results = await Promise.all(Array.from(changes, ([id, sort_order]) =>
-      supabase.from("purchase_order_items").update({ sort_order, updated_at: now }).eq("id", id)));
-    const failed = results.find(r => r.error);
-    if (failed) { setStatusErr(`순서 저장 실패: ${failed.error!.message}`); loadAll(); }
+    const error = await saveSortOrders(changes);
+    if (error) { setStatusErr(`순서 저장 실패: ${error}`); loadAll(); }
   }
 
   // 넘어온 보류 줄(아직 안 보낸 줄)을 오늘 주문으로 — 주문일을 오늘로 바꾸고 보류를 풂.
   // 오늘 거래처 묶음에 들어가 이미지 복사에 포함됨.
   async function handleUnholdToToday(item: OrderItem) {
     setStatusErr(null);
-    const now = new Date().toISOString();
-    const { error } = await supabase.from("purchase_order_items")
-      .update({ created_at: now, held_at: null, held_reason: null, updated_at: now }).eq("id", item.id);
-    if (error) { setStatusErr(`오늘로 옮기기 실패: ${error.message}`); return; }
+    const { at: now, error } = await unholdToToday(item.id);
+    if (error) { setStatusErr(`오늘로 옮기기 실패: ${error}`); return; }
     patchLocal(item.id, { created_at: now, held_at: null, held_reason: null });
     setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)}에 보류한 줄)` });
     const movedDate = kstDate(now);
@@ -504,8 +499,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   );
   // 입고 화면 "처리 필요" 줄 수 (지난 날짜 주문 중 남은 수량을 아직 처리 안 한 줄) — 위쪽 바 안내용
   const pendingCount = useMemo(() => {
-    const t = todayKst();
-    return items.filter(i => kstDate(i.created_at) < t && remainingOf(i) > 0 && !i.held_at).length;
+    return pendingReceiveCount(items);
   }, [items]);
   const groups = useMemo(() => {
     const map = new Map<string, OrderItem[]>();

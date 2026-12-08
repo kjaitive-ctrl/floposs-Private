@@ -9,11 +9,6 @@ import { shortSlotLabel } from "@/lib/retailSuppliers";
 import { fetchAllRows } from "@/lib/fetchAll";
 
 // 진단용 — 회계 테이블이 실제로 존재/접근 가능한지 가벼운 프로브. 마이그 225 적용 여부 확인용.
-export async function checkAccountingReady(): Promise<string | null> {
-  const { error } = await supabase.from("cash_line_items").select("id").limit(1);
-  return error ? error.message : null;
-}
-
 // 9분류(유동/비유동 구분 등, 한국 전산회계 관행) — 마이그 230.
 export const GUBUN_LIST = [
   "유동자산", "비유동자산", "유동부채", "비유동부채", "자본", "매출", "매출원가", "판관비", "영업외손익",
@@ -373,11 +368,6 @@ export async function createBankAccount(name: string, bankName: string, accountN
   const { error } = await supabase.rpc("bank_account_create", { p_name: name, p_bank: bankName, p_number: accountNumber });
   return error?.message ?? null;
 }
-export async function updateBankAccount(id: string, patch: Partial<Pick<BankAccount, "name" | "bank_name" | "account_number">>): Promise<string | null> {
-  const { error } = await supabase.from("bank_accounts").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
-  return error?.message ?? null;
-}
-
 // 날짜 [확정] — 확정한 날은 그 통장 칸 전부 잠김 (DB 트리거가 막음). 키 = 일(1~31)
 export async function loadDayCloses(bankId: string, fromIso: string, toIso: string): Promise<{ days: Set<number>; error: string | null }> {
   const { data, error } = await supabase.from("cash_day_closes")
@@ -438,15 +428,6 @@ export interface AddLineItemInput {
 }
 
 // 순서(sort_order)는 DB 가 매김 (마이그 256)
-export async function addCashLineItem(tenantId: string, input: AddLineItemInput): Promise<CashLineItem | null> {
-  const { data, error } = await supabase.from("cash_line_items")
-    .insert({ tenant_id: tenantId, ...input })
-    .select(LINE_ITEM_COLS)
-    .single();
-  if (error) { console.error("addCashLineItem:", error); return null; }
-  return data as CashLineItem;
-}
-
 // 빈 행 여러 개를 한 번에 생성 — 전부 비워둔 채로, 그 자리에서 바로 채워 넣는 방식.
 // Enter로 한 줄씩 만드는 것보다 편함(한글 IME Enter 이슈도 회피).
 // extra = 상품매입 줄처럼 처음부터 정해진 값 (kind·계정·부가세·적요)
@@ -522,13 +503,6 @@ export async function setCashEntry(tenantId: string, lineItemId: string, txnDate
 // 특정 날짜의 실제 통장 잔액 하나만 저장 — 이후 모든 날의 기초/기말잔액은
 // 이 기준점 + cash_entries 순증감 누적으로 매번 다시 계산(고정 저장 X).
 export interface CashBalanceAnchor { as_of_date: string; amount: number }
-
-// 기준잔액은 통장마다 하나 (마이그 253). 기초잔액 계산은 DB 함수 cash_opening_balance (마이그 256)
-export async function loadCashBalanceAnchor(bankId: string): Promise<CashBalanceAnchor | null> {
-  const { data } = await supabase.from("cash_balance_anchors")
-    .select("as_of_date, amount").eq("bank_account_id", bankId).maybeSingle();
-  return data as CashBalanceAnchor | null;
-}
 
 export async function setCashBalanceAnchor(tenantId: string, bankId: string, asOfDate: string, amount: number): Promise<string | null> {
   const { error } = await supabase.from("cash_balance_anchors")

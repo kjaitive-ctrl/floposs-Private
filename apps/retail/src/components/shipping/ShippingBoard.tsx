@@ -13,7 +13,7 @@ import Link from "next/link";
 import { styles } from "@/common/styles";
 import { ws } from "@/common/workSheet";
 import { formatComma, parseDigits } from "@/lib/format";
-import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, remainingOf, shipItems, shipToday, cancelShipment, moveStock, updateStockMove } from "@/lib/purchaseOrder";
+import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, pendingReceiveCount, shipItems, shipToday, cancelShipment, moveStock, updateStockMove } from "@/lib/purchaseOrder";
 import ReceivingPanel from "@/components/shipping/ReceivingPanel";
 import {
   type ClaimRow, type ShipmentRow, type StockGroup, type StockMoveRow,
@@ -111,8 +111,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   }, [todayShipments]);
   const todayOf = (g: StockGroup) => g.items.reduce((a, i) => a + (todayShipped.get(i.id) ?? 0), 0);
   const pendingCount = useMemo(() => {
-    const t = todayKst();
-    return items.filter(i => kstDate(i.created_at) < t && !i.held_at && remainingOf(i) > 0).length;
+    return pendingReceiveCount(items);
   }, [items]);
   const claimedByItem = useMemo(() => {
     const map = new Map<string, number>();
