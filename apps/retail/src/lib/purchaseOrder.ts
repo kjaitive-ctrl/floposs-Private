@@ -210,6 +210,18 @@ export async function shipToday(itemIds: string[], quantity: number): Promise<st
   return error?.message ?? null;
 }
 
+// 출고 탭 판매 칸 — 그 날짜 판매 출고 합계를 적은 숫자로 맞춤. 지난 날짜는 마이그 283.
+export async function shipOnDate(itemIds: string[], quantity: number, date: string): Promise<string | null> {
+  if (date === todayKst()) return shipToday(itemIds, quantity);
+  const { error } = await supabase.rpc("po_ship_day", { p_item_ids: itemIds, p_quantity: quantity, p_date: date });
+  return pastShipError(error);
+}
+
+function pastShipError(error: { code?: string; message: string } | null): string | null {
+  if (error?.code === "PGRST202") return "지난 날짜 출고는 마이그 283 을 적용해야 고칠 수 있습니다";
+  return error?.message ?? null;
+}
+
 // 스타일링 샘플요청 줄이 입고되면 샘플 탭 상품으로 등록 (DB 함수 po_receive_sample, 마이그 242). 이미 등록됐으면 그대로.
 export async function receiveSample(itemId: string): Promise<{ productId: string; productCode: string } | { error: string }> {
   const { data, error } = await supabase.rpc("po_receive_sample", { p_item_id: itemId });
@@ -261,8 +273,14 @@ export async function updateStockMove(
 
 // ── 출고·고객 반품 (마이그 249) — 수량 변경은 DB 함수만 (기록 표와 같이 바뀜) ──
 export async function shipItems(
-  itemIds: string[], quantity: number, kind: "sale" | "sponsor" = "sale", recipient?: string, memo?: string
+  itemIds: string[], quantity: number, kind: "sale" | "sponsor" = "sale", recipient?: string, memo?: string, date?: string
 ): Promise<string | null> {
+  if (date && date !== todayKst()) {
+    const { error } = await supabase.rpc("po_ship_on", {
+      p_item_ids: itemIds, p_quantity: quantity, p_kind: kind, p_recipient: recipient ?? null, p_memo: memo ?? null, p_date: date,
+    });
+    return pastShipError(error);
+  }
   const { error } = await supabase.rpc("po_ship", {
     p_item_ids: itemIds, p_quantity: quantity, p_kind: kind, p_recipient: recipient ?? null, p_memo: memo ?? null,
   });

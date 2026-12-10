@@ -83,11 +83,13 @@ export interface ShipmentRow {
   cancelled_at: string | null;
 }
 
-export async function loadShipments(tenantId: string, fromIso: string): Promise<{ list: ShipmentRow[]; error: string | null }> {
-  const { rows, error } = await fetchAllRows<ShipmentRow>(() => supabase.from("po_shipments")
-    .select("id, item_id, quantity, kind, recipient, memo, shipped_at, cancelled_at")
-    .eq("tenant_id", tenantId).gte("shipped_at", fromIso)
-    .order("shipped_at", { ascending: false }).order("id"));
+export async function loadShipments(tenantId: string, fromIso: string, beforeIso?: string): Promise<{ list: ShipmentRow[]; error: string | null }> {
+  const { rows, error } = await fetchAllRows<ShipmentRow>(() => {
+    const q = supabase.from("po_shipments")
+      .select("id, item_id, quantity, kind, recipient, memo, shipped_at, cancelled_at")
+      .eq("tenant_id", tenantId).gte("shipped_at", fromIso);
+    return (beforeIso ? q.lt("shipped_at", beforeIso) : q).order("shipped_at", { ascending: false }).order("id");
+  });
   return { list: rows, error };
 }
 

@@ -2,8 +2,7 @@
 
 // 입고·출고 화면 (마이그 249/277).
 //   입고 (12-08): 날짜별 주문 ↔ 영수증 대조, 남은 수량 재주문·미송·주문 안 함·품절 — ReceivingPanel.
-//   출고는 주문일과 상관없이 상품 기준. 오늘 판매 칸 = 오늘 나간 장수 (po_ship_today, 고치면 오늘 것만 바뀜).
-//   협찬·거래처반품·조정은 줄의 버튼 → 창(ShipOutDialog)에서 장수만큼. 여러 날 주문분은 오래된 것부터 나감.
+//   출고 (12-10): 날짜별 — 그날 나간 것 + 보유 중, 지난 날짜도 수정 — ShipPanel. 여러 날 주문분은 오래된 것부터 나감.
 //   반품·교환: 출고된 상품을 검색 → [반품 접수]/[교환 접수] → 수거중 → [수거완료] (보유 +).
 //   출고 이력: 월별 출고 기록, 협찬 받는 사람별 합계, 출고 취소.
 //   거래처반품·조정 (마이그 273): 출고 탭에서 [거래처반품]/[조정] 으로 빼고, 여기서
@@ -11,17 +10,17 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
-import { ws, tone } from "@/common/workSheet";
+import { ws } from "@/common/workSheet";
 import { formatComma, parseDigits } from "@/lib/format";
-import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, pendingReceiveCount, shipItems, shipToday, cancelShipment, moveStock, updateStockMove } from "@/lib/purchaseOrder";
+import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, pendingReceiveCount, cancelShipment, updateStockMove } from "@/lib/purchaseOrder";
 import ReceivingPanel from "@/components/shipping/ReceivingPanel";
-import ShipOutDialog, { type OutKind, type ShipOutForm, OUT_KINDS } from "@/components/shipping/ShipOutDialog";
+import ShipPanel from "@/components/shipping/ShipPanel";
 import {
   type ClaimRow, type ShipmentRow, type StockGroup, type StockMoveRow,
   createClaim, groupStock, loadClaims, loadDepositBalances, loadShipments, loadStockMoves,
   matchesSearch, updateClaim,
 } from "@/lib/shipping";
-import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
+import { kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
 type Tab = "receive" | "ship" | "claim" | "supplier" | "history";
 interface ClaimDraft { qty?: number; memo?: string }
@@ -39,10 +38,9 @@ function itemName(item: OrderItem | undefined) {
 export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const [tab, setTab] = useState<Tab>("receive");
   const [products, setProducts] = useState<OrderProduct[]>([]);
-  // 오늘 판매 출고 (줄별 합계) — 오늘 판매 칸 표시용
+  // 오늘 출고 기록 — 입고 탭 "오늘 출고" 칸 표시용
   const [todayShipments, setTodayShipments] = useState<ShipmentRow[]>([]);
   const [prepayments, setPrepayments] = useState<Prepayment[]>([]);
-  const [todayDrafts, setTodayDrafts] = useState<Record<string, string>>({});
   const [items, setItems] = useState<OrderItem[]>([]);
   const [claims, setClaims] = useState<ClaimRow[]>([]);
   const [shipments, setShipments] = useState<ShipmentRow[]>([]);
@@ -52,9 +50,6 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const [month, setMonth] = useState(thisMonth);
   const [kindFilter, setKindFilter] = useState<"all" | "sale" | "sponsor">("all");
   const [search, setSearch] = useState("");
-  const [showEmpty, setShowEmpty] = useState(false);
-  // 협찬·거래처반품·조정 창 — 묶음은 key 로만 들고 있고 보유는 늘 최신 목록에서 (판매 칸 저장 직후에도 맞게)
-  const [shipOut, setShipOut] = useState<{ key: string; kind: OutKind } | null>(null);
   const [claimDrafts, setClaimDrafts] = useState<Record<string, ClaimDraft>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -104,18 +99,6 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
     }
     return map;
   }, [todayShipments]);
-  const todaySponsor = useMemo(() => {
-    const map = new Map<string, { qty: number; who: string[] }>();
-    for (const s of todayShipments) {
-      if (s.cancelled_at || s.kind !== "sponsor") continue;
-      const cur = map.get(s.item_id) ?? { qty: 0, who: [] };
-      cur.qty += s.quantity;
-      cur.who.push(`${s.recipient ?? "-"} ${s.quantity}장`);
-      map.set(s.item_id, cur);
-    }
-    return map;
-  }, [todayShipments]);
-  const todayOf = (g: StockGroup) => g.items.reduce((a, i) => a + (todayShipped.get(i.id) ?? 0), 0);
   const pendingCount = useMemo(() => {
     return pendingReceiveCount(items);
   }, [items]);
@@ -126,8 +109,6 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   }, [claims]);
   const groups = useMemo(() => groupStock(items, claimedByItem), [items, claimedByItem]);
 
-  const shipRows = groups.filter(g => (showEmpty || g.stock > 0 || g.items.some(i => todayShipped.has(i.id) || todaySponsor.has(i.id))) && matchesSearch(g, search));
-  const shipOutGroup = shipOut ? groups.find(g => g.key === shipOut.key) : undefined;
   const stockTotal = groups.reduce((sum, g) => sum + g.stock, 0);
   const claimRows = useMemo(() => {
     const rows = groups.filter(g => g.claimable > 0 && matchesSearch(g, search));
@@ -154,45 +135,14 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const sponsorByRecipient = Array.from(sponsorTotals.entries()).sort((a, b) => b[1] - a[1]);
 
   async function run(task: () => Promise<string | null>, ok: string) {
-    // 문구를 여기서 지우면 표가 밀려, 판매 칸에 적고 바로 [협찬]을 누른 클릭이 빗나감 — 끝난 뒤에 바꿈
     setBusy(true);
+    setMsg(null);
     const error = await task();
     if (error) { setBusy(false); setMsg({ text: error, error: true }); return false; }
     await reload();
     setBusy(false);
     setMsg({ text: ok });
     return true;
-  }
-
-  async function handleShipOut(g: StockGroup, kind: OutKind, form: ShipOutForm): Promise<string | null> {
-    const { itemIds, qty, who, memo } = form;
-    const label = `${g.name} ${g.option} ${qty}장`;
-    setBusy(true);
-    const error = kind === "sponsor"
-      ? await shipItems(itemIds, qty, "sponsor", who, memo || undefined)
-      : await moveStock(itemIds, qty, kind, kind === "adjust" ? who : undefined, memo || undefined);
-    if (error) { setBusy(false); return error; }
-    await reload();
-    setBusy(false);
-    setShipOut(null);
-    setMsg({
-      text: kind === "sponsor" ? `협찬 출고(${who}): ${label}`
-        : kind === "adjust" ? `재고 조정(${who}): ${label} 뺌`
-        : `거래처반품 보냄(${who}): ${label} — 거래처가 처리해 주면 [거래처반품·조정] 탭에서 [처리완료]`,
-    });
-    return null;
-  }
-
-  // 오늘 판매 칸 — 적은 숫자로 오늘 판매 출고 합계를 맞춤 (여러 날 주문분은 오래된 줄부터)
-  async function handleShipToday(g: StockGroup) {
-    const raw = todayDrafts[g.key];
-    if (raw === undefined) return;
-    setTodayDrafts(prev => { const n = { ...prev }; delete n[g.key]; return n; });
-    const cur = todayOf(g);
-    const value = Number(parseDigits(raw) || "0");
-    if (value === cur) return;
-    if (value > cur + g.stock) { setMsg({ text: `오늘 판매는 최대 ${cur + g.stock}장 (보유 ${g.stock})`, error: true }); return; }
-    await run(() => shipToday(g.items.map(i => i.id), value), `오늘 판매 ${value}장: ${g.name} ${g.option}`);
   }
 
   function moveAction(m: StockMoveRow, action: "done" | "undone" | "rejected" | "cancel") {
@@ -277,86 +227,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
         <ReceivingPanel items={items} setItems={setItems} products={products} setProducts={setProducts}
           todayShipped={todayShipped} prepayments={prepayments} reload={reload} setMsg={setMsg} search={search} />
       ) : tab === "ship" ? (
-        <section className="space-y-2">
-          <div className="flex items-center gap-3 text-sm text-gray-700">
-            <span><b>오늘 판매</b> 칸 = 오늘 나간 장수 (내일은 빈칸에서 다시). 적으면 바로 저장. 협찬·거래처반품·조정은 버튼을 눌러 그 장수만큼 따로 나갑니다.</span>
-            <label className="ml-auto flex items-center gap-1 text-black">
-              <input type="checkbox" checked={showEmpty} onChange={e => setShowEmpty(e.target.checked)} /> 보유 0 도 보기
-            </label>
-          </div>
-          <div className="overflow-auto max-h-[calc(100vh-230px)] border border-gray-300 rounded-lg">
-            <table className={ws.table + " min-w-[980px]"}>
-              <colgroup>
-                <col /><col className="w-[140px]" /><col className="w-[120px]" />
-                <col className="w-[52px]" /><col className="w-[64px]" /><col className="w-[52px]" /><col className="w-[80px]" /><col className="w-[290px]" />
-              </colgroup>
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className={TH + " text-left"}>상품명</th>
-                  <th className={TH + " text-left"}>옵션</th>
-                  <th className={TH + " text-left"}>거래처</th>
-                  <th className={TH + " text-right"}>입고</th>
-                  <th className={TH + " text-right"}>출고</th>
-                  <th className={TH + " text-right"}>보유</th>
-                  <th className={TH + " text-left border-l border-gray-200"} title="오늘 나간 판매 장수 — 고치면 오늘 출고만 바뀜">오늘 판매</th>
-                  <th className={TH + " text-left border-l border-gray-200"}>다른 출고</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shipRows.length === 0 && (
-                  <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-500">{search ? "검색 결과가 없습니다" : "보유 중인 물건이 없습니다"}</td></tr>
-                )}
-                {shipRows.map(g => {
-                  const today = todayOf(g);
-                  const todayValue = todayDrafts[g.key] ?? (today ? String(today) : "");
-                  const sponsors = g.items.map(i => todaySponsor.get(i.id)).filter(x => !!x);
-                  const sponsorToday = sponsors.reduce((a, x) => a + x.qty, 0);
-                  return (
-                    <tr key={g.key} className="border-t border-gray-100 hover:bg-gray-50/60">
-                      <td className="px-2 py-1.5 text-black truncate" title={g.wholesaleName ? `도매: ${g.wholesaleName}` : undefined}>{g.name}</td>
-                      <td className="px-2 py-1.5 text-black truncate">{g.option || <span className="text-gray-500">-</span>}</td>
-                      <td className="px-2 py-1.5 text-gray-600 truncate">{g.suppliers.join(", ")}</td>
-                      <td className="px-2 py-1.5 text-right text-gray-600 tabular-nums">{g.received + g.returned}</td>
-                      <td className="px-2 py-1.5 text-right text-gray-600 tabular-nums"
-                        title={g.removed > 0 ? `출고 ${g.shipped} · 거래처반품·조정 ${g.removed}` : undefined}>
-                        {g.shipped}{g.removed > 0 && <span className="text-red-600"> −{g.removed}</span>}
-                      </td>
-                      <td className={"px-2 py-1.5 text-right font-bold tabular-nums " + (g.stock > 0 ? "text-emerald-700" : "text-gray-300")}>{g.stock}</td>
-                      <td className="px-2 py-1 border-l border-gray-200">
-                        <input aria-label={`${g.name} 오늘 판매`} inputMode="numeric" value={todayValue} placeholder="-"
-                          disabled={busy || (g.stock <= 0 && today === 0)}
-                          title={`오늘 판매 출고 장수 — 최대 ${today + g.stock}장. 줄이면 오늘 출고만 취소`}
-                          onFocus={e => e.target.select()}
-                          onChange={e => setTodayDrafts(prev => ({ ...prev, [g.key]: parseDigits(e.target.value) }))}
-                          onKeyDown={e => { if (isEnter(e)) e.currentTarget.blur(); }}
-                          onBlur={() => handleShipToday(g)}
-                          className={CELL_INPUT + " text-right font-semibold disabled:bg-gray-50"} />
-                      </td>
-                      <td className="px-2 py-1 border-l border-gray-200">
-                        <div className="flex items-center gap-1">
-                          {/* busy 로 막지 않음 — 판매 칸에 적고 바로 누르면 저장 중이라 클릭이 씹힘. 저장은 창 안에서 막음 */}
-                          {OUT_KINDS.map(k => (
-                            <button key={k.key} type="button" disabled={g.stock <= 0} onClick={() => setShipOut({ key: g.key, kind: k.key })}
-                              title={g.stock <= 0 ? "보유가 없습니다 — 판매로 적은 장수를 먼저 줄이세요" : k.title}
-                              className={ws.btn + (k.key === "sponsor" ? tone.sponsor : tone.off)}>{k.label}</button>
-                          ))}
-                          {sponsorToday > 0 && (
-                            <span className="text-xs font-semibold text-violet-700 whitespace-nowrap tabular-nums"
-                              title={sponsors.flatMap(x => x.who).join(", ") + " — 취소는 [출고 이력] 탭"}>오늘 협찬 {sponsorToday}</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {shipOut && shipOutGroup && (
-            <ShipOutDialog key={`${shipOut.key}-${shipOut.kind}`} group={shipOutGroup} kind={shipOut.kind} busy={busy}
-              onClose={() => setShipOut(null)} onSubmit={form => handleShipOut(shipOutGroup, shipOut.kind, form)} />
-          )}
-        </section>
+        <ShipPanel tenantId={tenantId} groups={groups} moves={moves} reload={reload} setMsg={setMsg} search={search} />
       ) : tab === "claim" ? (
         <div className="space-y-6">
           <section className="space-y-2">

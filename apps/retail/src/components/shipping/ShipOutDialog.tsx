@@ -1,7 +1,7 @@
 "use client";
 
 // 출고 탭 [협찬]·[거래처반품]·[조정] 창 (12-10) — 판매는 표의 "오늘 판매" 칸, 나머지는 여기서 장수만큼.
-//   예: 3장 중 판매 2 는 칸에 적고, 협찬 1 은 이 창에서. 저장은 ShippingBoard 가 함.
+//   예: 3장 중 판매 2 는 칸에 적고, 협찬 1 은 이 창에서. 저장은 ShipPanel 이 함.
 import { useEffect, useState, type FormEvent } from "react";
 import { ws, tone } from "@/common/workSheet";
 import { parseDigits } from "@/lib/format";
@@ -22,10 +22,11 @@ export interface ShipOutForm {
   memo: string;
 }
 
-export default function ShipOutDialog({ group, kind, busy, onClose, onSubmit }: {
+export default function ShipOutDialog({ group, kind, busy, dateLabel, onClose, onSubmit }: {
   group: StockGroup;
   kind: OutKind;
   busy: boolean;
+  dateLabel?: string;   // 지난 날짜로 기록할 때만
   onClose: () => void;
   onSubmit: (form: ShipOutForm) => Promise<string | null>;   // 오류 문구, 성공이면 null
 }) {
@@ -71,6 +72,7 @@ export default function ShipOutDialog({ group, kind, busy, onClose, onSubmit }: 
         className="w-[400px] rounded-lg bg-white p-4 shadow-xl">
         <div className="text-base font-bold text-black">{SUBMIT[kind]}</div>
         <div className="mt-1 text-sm text-gray-700">{group.name} {group.option} · 보유 {group.stock}장</div>
+        {dateLabel && <div className="mt-1 text-sm font-semibold text-amber-800">{dateLabel} 출고로 기록됩니다</div>}
         <div className="mt-3 grid grid-cols-[80px_1fr] items-center gap-2 text-sm text-gray-800">
           {kind === "supplier_return" && (
             <>
