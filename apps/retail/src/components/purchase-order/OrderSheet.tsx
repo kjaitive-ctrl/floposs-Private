@@ -80,6 +80,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   const savingDraft = useRef(false);
   const [saving, setSaving] = useState(false);
   const [today, setToday] = useState(todayKst);
+  const [unholding, setUnholding] = useState(false);
   const [selectedDate, setSelectedDate] = useState(today);
   const [storeName, setStoreName] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -337,12 +338,23 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
 
   // 넘어온 보류 줄(아직 안 보낸 줄)을 오늘 주문으로 — 주문일을 오늘로 바꾸고 보류를 풂.
   // 오늘 거래처 묶음에 들어가 이미지 복사에 포함됨.
-  async function handleUnholdToToday(item: OrderItem) {
+  async function handleUnholdToToday(rows: OrderItem[]) {
+    if (unholding || rows.length === 0) return;
     setStatusErr(null);
-    const { at: now, error } = await unholdToToday(item.id);
+    setUnholding(true);
+    const { at: now, ids, error } = await unholdToToday(rows.map(i => i.id));
+    setUnholding(false);
     if (error) { setStatusErr(`오늘로 옮기기 실패: ${error}`); return; }
-    patchLocal(item.id, { created_at: now, held_at: null, held_reason: null });
-    setDraftMsg({ text: `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)}에 보류한 줄)` });
+    if (ids.length < rows.length) {   // 다른 화면에서 이미 풀었거나 지운 줄
+      setStatusErr(`${rows.length}줄 중 ${ids.length}줄만 옮겼습니다 — 나머지는 이미 보류가 아닌 줄입니다`);
+      loadAll();
+    }
+    if (ids.length === 0) return;
+    const moved = new Set(ids);
+    setItems(prev => prev.map(i => moved.has(i.id) ? { ...i, created_at: now, held_at: null, held_reason: null } : i));
+    const item = rows[0];
+    setDraftMsg({ text: rows.length > 1 ? `오늘 주문으로 옮김: 보류 ${ids.length}줄`
+      : `오늘 주문으로 옮김: ${item.product_name || item.wholesale_name || "(이름 없음)"} (${kstMonthDay(item.created_at)}에 보류한 줄)` });
     const movedDate = kstDate(now);
     setToday(movedDate);
     setSelectedDate(movedDate);
@@ -842,7 +854,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               </button>
             )}
             {isHold && createdDate < selectedDate && (
-              <button type="button" onClick={() => handleUnholdToToday(item)}
+              <button type="button" disabled={unholding} onClick={() => handleUnholdToToday([item])}
                 title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
                 className={ws.btn + tone.normal}>오늘로</button>
             )}
@@ -963,7 +975,10 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                   <tr>
                     <td colSpan={12} className={ws.groupRow + " bg-amber-50 border-t border-amber-200"}>
                       <span className={ws.groupTitle}>보류</span>
-                      <span className={ws.sub + " ml-2"}>이전 날짜에서 넘어온, 아직 주문 안 한 줄</span>
+                      <span className={ws.sub + " mx-2"}>이전 날짜에서 넘어온, 아직 주문 안 한 줄</span>
+                      <button type="button" disabled={unholding} onClick={() => handleUnholdToToday(carriedItems)}
+                        title="보류 줄 전부 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
+                        className={ws.btn + tone.normal}>전부 오늘로 ({carriedItems.length}줄)</button>
                     </td>
                   </tr>
                   {carriedItems.map(renderRow)}

@@ -3,7 +3,7 @@
 // 입고 탭 (12-08 사장 결정, 마이그 277) — 주문은 일회성, 입고는 "어제 주문서 ↔ 영수증 대조" 하나.
 //   - 날짜별(최근 날짜 먼저) → 거래처별(가나다) → 같은 상품끼리. 영수증 보며 입고 칸에 들어온 수량.
 //   - 남은 수량은 자동으로 어디 가지 않음 — 줄마다 직접 처리:
-//       [재주문] 오늘 주문서에 새 줄로 / [미송] 입금하고 기다림 / [주문 안 함] 기록만 남기고 끝 / [품절]
+//       [재주문] 오늘 주문서에 새 줄로 ([재주문(보류)] = 보류로 — 다음 주문 날 주문서 맨 위에 뜸) / [미송] 입금하고 기다림 / [주문 안 함] 기록만 남기고 끝 / [품절]
 //     처리 안 하면 그 날짜 묶음이 계속 남아 있음 (= 처리 필요).
 //   - 출고 칸 (12-11) = 이번에 내보낼 장수 → [출고] / 여러 줄 [모두 출고] (마이그 284). 오늘 나간 건은 × 로 취소, 지난 날은 출고 탭에서.
 //   - 미송 (280): 창에서 수량·단가·결제일 → 선결제 기록 + 결제일 상품매입 칸. 들어오면 입고 칸(다시 결제 안 됨),
@@ -13,7 +13,7 @@ import { ws, tone, badge } from "@/common/workSheet";
 import { formatComma, parseDigits } from "@/lib/format";
 import {
   type OrderItem, type OrderProduct, stockOf, remainingOf, orderedQtyOf, receivableOf,
-  type Prepayment, updateOrderItem, reorderItems, skipItem, shipMany, cancelShipments, receiveSample, cancelMisong,
+  type Prepayment, updateOrderItem, reorderItems, holdItems, skipItem, shipMany, cancelShipments, receiveSample, cancelMisong,
 } from "@/lib/purchaseOrder";
 import { ShipCell, SaleChips } from "@/components/shipping/ShipCell";
 import { type SaleOut, type ShipmentRow, saleOuts } from "@/lib/shipping";
@@ -195,16 +195,23 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
   }
 
   // ── 남은 수량 처리 ──
-  function reorder(rows: OrderItem[], label: string) {
+  // hold = 오늘 안 보내고 보류로 (금요일에 미리 → 일요일 주문서 "보류" 묶음에서 [오늘로])
+  function reorder(rows: OrderItem[], label: string, hold = false) {
     // 미송 줄은 선결제가 걸려 있어 [미송 취소] 먼저 (마이그 282 가 막음) — 묶음 재주문에서 뺌
     const targets = rows.filter(i => remainingOf(i) > 0 && !i.held_reason);
     if (targets.length === 0) return;
     const qty = targets.reduce((a, i) => a + remainingOf(i), 0);
-    if (targets.length > 1 && !confirm(`${label} 남은 ${targets.length}줄 ${qty}장을 오늘 주문으로 재주문할까요?`)) return;
+    if (targets.length > 1 && !confirm(`${label} 남은 ${targets.length}줄 ${qty}장을 ${hold ? "보류로 재주문할까요? 다음 주문 날 주문서 맨 위에 뜹니다" : "오늘 주문으로 재주문할까요?"}`)) return;
     run(async () => {
       const r = await reorderItems(targets.map(i => i.id));
-      return r.error;
-    }, `재주문: ${label} ${qty}장 → 오늘 주문서 (이미지 복사로 보내세요)`);
+      if (r.error || !hold || r.newIds.length === 0) return r.error;
+      const holdError = await holdItems(r.newIds);
+      if (!holdError) return null;
+      await reload();
+      return `재주문은 됐는데 보류를 못 걸었습니다 — 오늘 주문서에서 [보류]를 눌러 주세요 (${holdError})`;
+    }, hold
+      ? `재주문(보류): ${label} ${qty}장 → 다음 주문 날 주문서 맨 위 "보류"에 뜸 ([오늘로] 누르면 그날 주문)`
+      : `재주문: ${label} ${qty}장 → 오늘 주문서 (이미지 복사로 보내세요)`);
   }
 
   // [미송] → 창(수량·단가·결제일) → 선결제 기록 + 결제일 상품매입 칸. [미송 취소] → 결제 전이면 칸에서 빠짐, 결제 끝났으면 예치금.
@@ -339,6 +346,8 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
                 <>
                   <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item))}
                     title="남은 수량을 오늘 주문서에 새 줄로 (오늘 밤 이미지 복사에 포함)" className={ws.btn + tone.normal}>재주문</button>
+                  <button type="button" disabled={busy} onClick={() => reorder([item], itemName(item), true)}
+                    title="오늘은 안 보내고 보류로 — 다음 주문 날 주문서 맨 위 보류 묶음에 뜸" className={ws.btn + tone.off}>재주문(보류)</button>
                   <button type="button" disabled={busy} onClick={() => toggleMisong(item)}
                     title="먼저 결제하고 기다림 — 결제일 상품매입 칸에 더해짐" className={ws.btn + tone.off}>미송</button>
                   <button type="button" disabled={busy} onClick={() => skip(item)}
@@ -388,8 +397,12 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
                 <button type="button" disabled={busy} onClick={() => receiveAll(rows, `${label} ${supplier}`)}
                   title="영수증에 다 있을 때 — 남은 줄 전부 입고" className={ws.btn + tone.normal}>전부 입고</button>
                 {openRows.some(i => !i.held_reason) && (
-                  <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`)}
-                    title="안 들어온 것 그대로 다시 주문 — 오늘 주문서에 새 줄로 (미송 줄은 빼고)" className={ws.btn + tone.off}>남은 것 전부 재주문</button>
+                  <>
+                    <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`)}
+                      title="안 들어온 것 그대로 다시 주문 — 오늘 주문서에 새 줄로 (미송 줄은 빼고)" className={ws.btn + tone.off}>남은 것 전부 재주문</button>
+                    <button type="button" disabled={busy} onClick={() => reorder(rows, `${label} ${supplier}`, true)}
+                      title="오늘은 안 보내고 보류로 — 다음 주문 날 주문서 맨 위 보류 묶음에 뜸 (미송 줄은 빼고)" className={ws.btn + tone.off}>전부 재주문(보류)</button>
+                  </>
                 )}
               </>
             )}
@@ -417,7 +430,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
   const cols = (
     <colgroup>
       <col /><col className="w-[130px]" /><col className="w-[52px]" /><col className="w-[48px]" />
-      <col className="w-[120px]" /><col className="w-[48px]" /><col className="w-[300px]" /><col className="w-[180px]" /><col className="w-[130px]" />
+      <col className="w-[120px]" /><col className="w-[48px]" /><col className="w-[345px]" /><col className="w-[180px]" /><col className="w-[130px]" />
     </colgroup>
   );
 

@@ -134,12 +134,13 @@ export async function saveSortOrders(changes: Map<string, number>): Promise<stri
   return results.find(r => r.error)?.error?.message ?? null;
 }
 
-// 넘어온 보류 줄을 오늘 주문으로 — 주문일을 지금으로, 보류 풂. 성공하면 새 주문 시각.
-export async function unholdToToday(itemId: string): Promise<{ at: string; error: string | null }> {
+// 넘어온 보류 줄을 오늘 주문으로 — 주문일을 지금으로, 보류 풂 (여러 줄 한 번에). 아직 보류인 줄만 옮기고 옮긴 id 를 돌려줌.
+export async function unholdToToday(itemIds: string[]): Promise<{ at: string; ids: string[]; error: string | null }> {
   const now = new Date().toISOString();
-  const { error } = await supabase.from("purchase_order_items")
-    .update({ created_at: now, held_at: null, held_reason: null, updated_at: now }).eq("id", itemId);
-  return { at: now, error: error?.message ?? null };
+  const { data, error } = await supabase.from("purchase_order_items")
+    .update({ created_at: now, held_at: null, held_reason: null, updated_at: now })
+    .in("id", itemIds).not("held_at", "is", null).is("held_reason", null).select("id");
+  return { at: now, ids: (data ?? []).map(r => r.id as string), error: error?.message ?? null };
 }
 
 // 거래처에 보낼 수량 (주문 − 주문 안 함) — 주문 이미지에 나가는 숫자
@@ -159,6 +160,14 @@ export async function reorderItems(itemIds: string[]): Promise<{ newIds: string[
   if (error) return { newIds: [], quantity: 0, error: error.message };
   const r = data as { item_ids: string[]; quantity: number };
   return { newIds: r.item_ids ?? [], quantity: r.quantity ?? 0, error: null };
+}
+
+// 재주문으로 만든 새 줄을 보류로 — 오늘 안 보내고 다음 주문 날 "보류" 묶음에 뜨게 (금요일에 미리 재주문).
+export async function holdItems(itemIds: string[]): Promise<string | null> {
+  const now = new Date().toISOString();
+  const { error } = await supabase.from("purchase_order_items")
+    .update({ held_at: now, held_reason: null, updated_at: now }).in("id", itemIds);
+  return error?.message ?? null;
 }
 
 // [주문 안 함] 남은 수량 중 quantity 장. 0 = 되돌리기(주문 안 함 전부 취소).
