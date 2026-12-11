@@ -204,17 +204,19 @@ export async function cancelMisong(itemId: string): Promise<{ cancelled: number;
   return { cancelled: r.cancelled_quantity ?? 0, deposit: Number(r.deposit ?? 0), error: null };
 }
 
-// 출고 칸 = 오늘 판매 출고 장수. 적은 숫자로 오늘 합계를 맞춤 (늘리면 출고, 줄이면 오늘 것만 취소).
-export async function shipToday(itemIds: string[], quantity: number): Promise<string | null> {
-  const { error } = await supabase.rpc("po_ship_today", { p_item_ids: itemIds, p_quantity: quantity });
+// 판매 출고 — 적은 줄 전부 한 번에 (한 줄만도 같은 길). 한 줄이라도 안 되면 전부 안 나가고 어느 줄인지 알려 줌. 마이그 284.
+export interface ShipRequest { itemIds: string[]; quantity: number; label: string }
+export async function shipMany(rows: ShipRequest[], date: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_ship_many", {
+    p_rows: rows.map(r => ({ item_ids: r.itemIds, quantity: r.quantity, label: r.label })), p_date: date,
+  });
   return error?.message ?? null;
 }
 
-// 출고 탭 판매 칸 — 그 날짜 판매 출고 합계를 적은 숫자로 맞춤. 지난 날짜는 마이그 283.
-export async function shipOnDate(itemIds: string[], quantity: number, date: string): Promise<string | null> {
-  if (date === todayKst()) return shipToday(itemIds, quantity);
-  const { error } = await supabase.rpc("po_ship_day", { p_item_ids: itemIds, p_quantity: quantity, p_date: date });
-  return pastShipError(error);
+// 같이 나간 기록(여러 주문 줄로 나뉜 한 건) 취소 — 마이그 284
+export async function cancelShipments(shipmentIds: string[]): Promise<string | null> {
+  const { error } = await supabase.rpc("po_ship_cancel_many", { p_shipment_ids: shipmentIds });
+  return error?.message ?? null;
 }
 
 function pastShipError(error: { code?: string; message: string } | null): string | null {

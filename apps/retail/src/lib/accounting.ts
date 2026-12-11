@@ -280,6 +280,32 @@ export async function setPrepayPayOn(prepaymentId: string, toIso: string): Promi
   return error?.message ?? null;
 }
 
+// ── 에누리(−)·추가(+) (마이그 284) — 부가세 포함, 실제 덜/더 보내는 돈. 칸 = 입고 건·선결제 금액 + 이 합계 ──
+export interface PurchaseAdjustRow { id: string; amount: number; memo: string }
+
+export async function loadCellAdjustments(cpId: string, payOn: string): Promise<{ rows: PurchaseAdjustRow[]; goods: number | null; error: string | null }> {
+  const [list, goods] = await Promise.all([
+    supabase.from("po_purchase_adjustments").select("id, amount, memo")
+      .eq("counterparty_id", cpId).eq("pay_on", payOn).is("cancelled_at", null).order("created_at"),
+    supabase.rpc("po_purchase_goods_amount", { p_cp: cpId, p_pay_on: payOn }),
+  ]);
+  return {
+    rows: (list.data ?? []).map(r => ({ id: r.id, amount: Number(r.amount), memo: r.memo })),
+    goods: goods.error ? null : Number(goods.data ?? 0),
+    error: list.error?.message ?? goods.error?.message ?? null,
+  };
+}
+
+export async function addPurchaseAdjustment(cpId: string, payOn: string, amount: number, memo: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_purchase_adjust", { p_cp: cpId, p_pay_on: payOn, p_amount: amount, p_memo: memo });
+  return error?.message ?? null;
+}
+
+export async function cancelPurchaseAdjustment(id: string): Promise<string | null> {
+  const { error } = await supabase.rpc("po_purchase_adjust_cancel", { p_id: id });
+  return error?.message ?? null;
+}
+
 // 소프트 삭제 — 목록/자동완성에서만 빠짐. 이미 연결된 행의 숫자는 그대로 남음(통장 대조로 나중에 다시 맞춤).
 export async function deactivateCounterparty(id: string): Promise<string | null> {
   const { error } = await supabase.from("counterparties").update({ is_active: false, updated_at: new Date().toISOString() }).eq("id", id);

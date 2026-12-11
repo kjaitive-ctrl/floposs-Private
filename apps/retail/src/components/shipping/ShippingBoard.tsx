@@ -7,7 +7,7 @@
 //   출고 이력: 월별 출고 기록, 협찬 받는 사람별 합계, 출고 취소.
 //   거래처반품·조정 (마이그 273): 출고 탭에서 [거래처반품]/[조정] 으로 빼고, 여기서
 //     거래처반품 처리 대기 → [처리완료](영수증 보고 금액 확정 = 그 거래처 예치금 +) / [반려](보유로 돌아옴).
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
 import { ws } from "@/common/workSheet";
@@ -38,7 +38,7 @@ function itemName(item: OrderItem | undefined) {
 export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   const [tab, setTab] = useState<Tab>("receive");
   const [products, setProducts] = useState<OrderProduct[]>([]);
-  // 오늘 출고 기록 — 입고 탭 "오늘 출고" 칸 표시용
+  // 오늘 출고 기록 — 입고 탭 출고 칸에 건별로 보여줌
   const [todayShipments, setTodayShipments] = useState<ShipmentRow[]>([]);
   const [prepayments, setPrepayments] = useState<Prepayment[]>([]);
   const [items, setItems] = useState<OrderItem[]>([]);
@@ -89,13 +89,23 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
     return () => { alive = false; };
   }, [tenantId]);
 
+  // 입고·출고 탭에서 장수만 적고 [출고] 안 누른 줄 수 — 화면을 떠나기 전에 물어봄
+  const unshippedRef = useRef(0);
+  const okToLeave = () => unshippedRef.current === 0
+    || confirm(`장수만 적고 [출고] 안 누른 줄이 ${unshippedRef.current}개 있습니다. 지우고 옮길까요?`);
+  useEffect(() => {
+    const onLeave = (e: BeforeUnloadEvent) => { if (unshippedRef.current > 0) e.preventDefault(); };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
+
   const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
-  // 줄별 오늘 판매 출고 장수 (취소 제외)
+  // 줄별 오늘 판매 출고 기록 (취소 제외)
   const todayShipped = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, ShipmentRow[]>();
     for (const s of todayShipments) {
       if (s.cancelled_at || s.kind !== "sale") continue;
-      map.set(s.item_id, (map.get(s.item_id) ?? 0) + s.quantity);
+      map.set(s.item_id, [...(map.get(s.item_id) ?? []), s]);
     }
     return map;
   }, [todayShipments]);
@@ -204,7 +214,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
         <h1 className="text-lg font-bold text-black">입고·출고</h1>
         <div className="flex rounded-lg border border-gray-300 overflow-hidden">
           {tabs.map(t => (
-            <button key={t.key} type="button" onClick={() => { setTab(t.key); setMsg(null); }}
+            <button key={t.key} type="button" onClick={() => { if (t.key === tab || !okToLeave()) return; setTab(t.key); setMsg(null); }}
               className={"px-4 py-2 text-sm whitespace-nowrap border-r border-gray-300 last:border-r-0 "
                 + (tab === t.key ? "bg-black text-white font-medium" : "bg-white text-black hover:bg-gray-50")}>
               {t.label}
@@ -215,7 +225,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="상품명·도매상품명·옵션·거래처 검색"
             className="w-80 h-8 px-2 text-[13px] text-black bg-white border border-gray-400 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-black" />
         )}
-        <Link href="/purchase-order" className="ml-auto text-sm text-gray-600 hover:text-black">← 주문서</Link>
+        <Link href="/purchase-order" onClick={e => { if (!okToLeave()) e.preventDefault(); }} className="ml-auto text-sm text-gray-600 hover:text-black">← 주문서</Link>
       </div>
       {msg && (
         <div role="status" className={msg.error ? styles.msgError : "text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2"}>{msg.text}</div>
@@ -225,9 +235,9 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
         <div className="text-sm text-gray-500">불러오는 중…</div>
       ) : tab === "receive" ? (
         <ReceivingPanel items={items} setItems={setItems} products={products} setProducts={setProducts}
-          todayShipped={todayShipped} prepayments={prepayments} reload={reload} setMsg={setMsg} search={search} />
+          todayShipped={todayShipped} prepayments={prepayments} reload={reload} setMsg={setMsg} search={search} unshippedRef={unshippedRef} />
       ) : tab === "ship" ? (
-        <ShipPanel tenantId={tenantId} groups={groups} moves={moves} reload={reload} setMsg={setMsg} search={search} />
+        <ShipPanel tenantId={tenantId} groups={groups} moves={moves} reload={reload} setMsg={setMsg} search={search} unshippedRef={unshippedRef} />
       ) : tab === "claim" ? (
         <div className="space-y-6">
           <section className="space-y-2">

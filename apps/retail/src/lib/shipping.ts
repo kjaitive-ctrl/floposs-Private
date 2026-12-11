@@ -93,6 +93,22 @@ export async function loadShipments(tenantId: string, fromIso: string, beforeIso
   return { list: rows, error };
 }
 
+// 판매 출고 "한 번 누른 것" = 한 건. 여러 주문 줄로 나뉘어 나가면 기록은 여러 개지만 시각이 같음 → 묶어서 보여주고 같이 취소
+export interface SaleOut { ids: string[]; quantity: number; time: string; at: string }
+export function saleOuts(list: ShipmentRow[]): SaleOut[] {
+  const map = new Map<string, SaleOut>();
+  for (const s of list) {
+    if (s.cancelled_at || s.kind !== "sale") continue;
+    const cur = map.get(s.shipped_at);
+    if (cur) { cur.ids.push(s.id); cur.quantity += s.quantity; continue; }
+    map.set(s.shipped_at, {
+      ids: [s.id], quantity: s.quantity, at: s.shipped_at,
+      time: new Date(s.shipped_at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" }),
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => a.at.localeCompare(b.at));
+}
+
 // ── 고객 반품·교환 ──
 export interface ClaimRow {
   id: string;

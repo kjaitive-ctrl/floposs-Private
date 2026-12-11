@@ -3,6 +3,7 @@
 // 상품매입 칸(거래처 × 결제일)을 누르면 뜨는 입고 건 목록 — 마이그 278.
 // 칸 숫자는 DB 가 입고 건으로 계산해 씀. 여기서 하는 일 = 고른 건 미루기(결제일 바꾸기)·결제 전 건 단가 고치기.
 // 금액 = 영수증(거래처 × 입고일) 단위 ×1.1·10원 버림. 나눠 미루면 마지막 결제일이 남은 금액 (DB 규칙).
+// 에누리·추가(마이그 284) = 업체가 나중에 알려 준 차액 등. 부가세 포함 금액으로 칸에 바로 반영, 입고 단가는 그대로.
 // 미송 선결제(마이그 280)도 결제일 칸에 들어감 — 아래 따로 보여주고 결제일만 옮길 수 있음.
 import { useCallback, useEffect, useState } from "react";
 import { styles } from "@/common/styles";
@@ -11,6 +12,7 @@ import { kstMonthDay } from "@/lib/kst";
 import {
   loadPurchaseReceipts, purchaseCellAmount, postponePurchase, setReceiptPrice, type PurchaseReceiptRow,
   loadCellPrepayments, setPrepayPayOn, type PrepayRow,
+  loadCellAdjustments, addPurchaseAdjustment, cancelPurchaseAdjustment, type PurchaseAdjustRow,
 } from "@/lib/accounting";
 
 interface Props {
@@ -43,12 +45,22 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
   const [prepays, setPrepays] = useState<PrepayRow[]>([]);
   const [prepayTo, setPrepayTo] = useState<Record<string, string>>({});
 
+  const [adjusts, setAdjusts] = useState<PurchaseAdjustRow[]>([]);
+  const [goods, setGoods] = useState<number | null>(null);   // 에누리·추가 전 금액 (DB 계산)
+  const [adjSign, setAdjSign] = useState<-1 | 1>(-1);
+  const [adjAmount, setAdjAmount] = useState("");
+  const [adjMemo, setAdjMemo] = useState("");
+
   const load = useCallback(async () => {
     setLoading(true);
-    const [res, amt, pre] = await Promise.all([loadPurchaseReceipts(cpId, payOn), purchaseCellAmount(cpId, payOn), loadCellPrepayments(cpId, payOn)]);
+    const [res, amt, pre, adj] = await Promise.all([
+      loadPurchaseReceipts(cpId, payOn), purchaseCellAmount(cpId, payOn), loadCellPrepayments(cpId, payOn), loadCellAdjustments(cpId, payOn),
+    ]);
     setRows(res.rows);
     setPrepays(pre.rows);
-    setErr(res.error ?? pre.error);
+    setAdjusts(adj.rows);
+    setGoods(adj.goods);
+    setErr(res.error ?? pre.error ?? adj.error);
     setDbAmount(amt);
     setPicked(new Set(res.rows.map(keyOf)));
     setPrices(Object.fromEntries(res.rows.map(r => [keyOf(r), String(r.unit_price)])));
@@ -80,6 +92,31 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
     if (!to || to === payOn) return;
     setBusy(true);
     const e = await setPrepayPayOn(r.id, to);
+    setBusy(false);
+    if (e) { setErr(e); return; }
+    onChanged();
+    await load();
+  }
+
+  async function addAdjust() {
+    const amount = Number(adjAmount || "0");
+    if (busy) return;
+    if (amount <= 0) { setErr("에누리·추가 금액을 적어 주세요"); return; }
+    if (!adjMemo.trim()) { setErr("에누리·추가 사유를 적어 주세요 (예: 12/9 단가 차액)"); return; }
+    setBusy(true);
+    const e = await addPurchaseAdjustment(cpId, payOn, adjSign * amount, adjMemo.trim());
+    setBusy(false);
+    if (e) { setErr(e); return; }
+    setAdjAmount("");
+    setAdjMemo("");
+    onChanged();
+    await load();
+  }
+
+  async function removeAdjust(a: PurchaseAdjustRow) {
+    if (!confirm(`${a.amount < 0 ? "에누리" : "추가"} ${formatComma(String(Math.abs(a.amount)))}원 (${a.memo})을 취소할까요?`)) return;
+    setBusy(true);
+    const e = await cancelPurchaseAdjustment(a.id);
     setBusy(false);
     if (e) { setErr(e); return; }
     onChanged();
@@ -203,6 +240,55 @@ export default function PurchaseCellPanel({ cpId, cpName, payOn, cellAmount, clo
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!loading && (adjusts.length > 0 || !closed) && (
+            <div className="mt-3">
+              <div className="text-xs font-semibold text-black">에누리 · 추가 <span className="font-normal text-gray-600">— 부가세 포함, 실제 덜/더 보내는 돈. 입고 단가는 안 바뀜</span></div>
+              <table className="w-full text-xs text-black table-fixed mt-1">
+                <colgroup><col style={{ width: 92 }} /><col /><col style={{ width: 100 }} /><col style={{ width: 64 }} /></colgroup>
+                <tbody>
+                  {adjusts.map(a => (
+                    <tr key={a.id} className="border-b border-gray-100">
+                      <td className="py-1">{a.amount < 0 ? "에누리 −" : "추가 +"}</td>
+                      <td className="py-1 truncate" title={a.memo}>{a.memo}</td>
+                      <td className={"text-right py-1 pr-1 font-medium " + (a.amount < 0 ? "text-red-700" : "text-black")}>{a.amount < 0 ? "−" : "+"}{formatComma(String(Math.abs(a.amount)))}</td>
+                      <td className="text-right py-1">
+                        {!closed && <button type="button" className="px-1.5 text-gray-600 hover:text-red-700" disabled={busy} onClick={() => removeAdjust(a)}>취소</button>}
+                      </td>
+                    </tr>
+                  ))}
+                  {!closed && (
+                    <tr>
+                      <td className="py-1 pr-1">
+                        <select aria-label="에누리 또는 추가" value={adjSign} onChange={e => setAdjSign(e.target.value === "1" ? 1 : -1)}
+                          className="w-full border border-gray-300 rounded px-1 py-0.5 bg-white text-black">
+                          <option value={-1}>에누리 −</option>
+                          <option value={1}>추가 +</option>
+                        </select>
+                      </td>
+                      <td className="py-1 pr-1">
+                        <input aria-label="에누리·추가 사유" value={adjMemo} onChange={e => setAdjMemo(e.target.value)} placeholder="사유 (예: 12/9 단가 차액)"
+                          className="w-full border border-gray-300 rounded px-1 py-0.5 bg-white text-black" />
+                      </td>
+                      <td className="py-1 pr-1">
+                        <input aria-label="에누리·추가 금액" value={formatComma(adjAmount)} inputMode="numeric" placeholder="금액"
+                          onChange={e => setAdjAmount(parseDigits(e.target.value))}
+                          className="w-full text-right border border-gray-300 rounded px-1 py-0.5 bg-white text-black" />
+                      </td>
+                      <td className="py-1 text-right">
+                        <button type="button" className={styles.btnSecondary} disabled={busy || !adjAmount} onClick={addAdjust}>넣기</button>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+              {goods !== null && goods + adjusts.reduce((s, a) => s + a.amount, 0) < 0 && (
+                <div className={styles.msgWarn}>에누리가 이 날 입고 금액보다 커서 다 반영되지 않았어요 — 에누리를 [취소]하고 결제할 날에 다시 넣어 주세요.</div>
+              )}
+              {adjusts.length > 0 && goods !== null && dbAmount !== null && (
+                <p className="mt-1 text-right text-xs text-black">입고 {formatComma(String(goods))} → 에누리·추가 뒤 <b>{formatComma(String(dbAmount))}</b></p>
+              )}
             </div>
           )}
         </div>
