@@ -2,10 +2,10 @@
 
 import { styles } from "@/common/styles";
 import { useTenant } from "@/lib/TenantContext";
-import OrderSheet from "@/components/purchase-order/OrderSheet";
+import PurchaseBoard from "@/components/purchase-order/PurchaseBoard";
 
-// 주문(사입 발주) 탭 — 상품명/도매상품명/옵션/수량/단가/거래처 엑셀형 시트.
-// 정식 발주(order_notes, 등록 공급사) 시스템과 별개, 가벼운 개인 시트. 마이그 231.
+// 주문·입고 — 주문서(엑셀형 시트, 마이그 231) · 입고(영수증 대조, 277) · 거래처반품·예치금(273).
+// 출고·재고는 /shipping (12-14 나눔: 거래처와의 일 / 고객에게 내보내는 일).
 export default function PurchaseOrderPage() {
   const { tenant } = useTenant();
 
@@ -14,7 +14,7 @@ export default function PurchaseOrderPage() {
       {!tenant?.id ? (
         <div className="text-xs text-gray-400">불러오는 중…</div>
       ) : (
-        <OrderSheet tenantId={tenant.id} />
+        <PurchaseBoard tenantId={tenant.id} />
       )}
     </main>
   );

@@ -1,22 +1,21 @@
 "use client";
 
-// 입고 탭 (12-08 사장 결정, 마이그 277) — 주문은 일회성, 입고는 "어제 주문서 ↔ 영수증 대조" 하나.
+// 입고 탭 — 주문·입고 화면 (12-14 사장: 주문·입고 / 출고·재고 로 나눔. 거래처와의 일 = 이쪽, 고객에게 내보내는 일 = 출고 화면)
+//   주문은 일회성, 입고는 "어제 주문서 ↔ 영수증 대조" 하나 (12-08, 마이그 277).
 //   - 날짜별(최근 날짜 먼저) → 거래처별(가나다) → 같은 상품끼리. 영수증 보며 입고 칸에 들어온 수량.
 //   - 남은 수량은 자동으로 어디 가지 않음 — 줄마다 직접 처리:
 //       [재주문] 오늘 주문서에 새 줄로 ([재주문(보류)] = 보류로 — 다음 주문 날 주문서 맨 위에 뜸) / [미송] 입금하고 기다림 / [주문 안 함] 기록만 남기고 끝 / [품절]
 //     처리 안 하면 그 날짜 묶음이 계속 남아 있음 (= 처리 필요).
-//   - 출고 칸 (12-11) = 이번에 내보낼 장수 → [출고] / 여러 줄 [모두 출고] (마이그 284). 오늘 나간 건은 × 로 취소, 지난 날은 출고 탭에서.
+//   - 출고는 여기서 안 함 — 입고하면 출고·재고 화면 맨 위 "오늘 들어온 것"에 바로 보임.
 //   - 미송 (280): 창에서 수량·단가·결제일 → 선결제 기록 + 결제일 상품매입 칸. 들어오면 입고 칸(다시 결제 안 됨),
 //     거래처가 취소하면 [미송 취소] → 결제 전이면 칸에서 빠짐 / 결제 끝났으면 거래처 예치금. 그 뒤 [재주문]/[주문 안 함].
-import { type RefObject, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ws, tone, badge } from "@/common/workSheet";
 import { formatComma, parseDigits } from "@/lib/format";
 import {
-  type OrderItem, type OrderProduct, stockOf, remainingOf, orderedQtyOf, receivableOf,
-  type Prepayment, updateOrderItem, reorderItems, holdItems, skipItem, shipMany, cancelShipments, receiveSample, cancelMisong,
+  type OrderItem, type OrderProduct, remainingOf, orderedQtyOf, receivableOf,
+  type Prepayment, updateOrderItem, reorderItems, holdItems, skipItem, receiveSample, cancelMisong,
 } from "@/lib/purchaseOrder";
-import { ShipCell, SaleChips } from "@/components/shipping/ShipCell";
-import { type SaleOut, type ShipmentRow, saleOuts } from "@/lib/shipping";
 import MisongDialog from "@/components/shipping/MisongDialog";
 import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
 import { isEnter, kstDate, kstMonthDay, todayKst } from "@/lib/kst";
@@ -66,25 +65,22 @@ function isSentLine(item: OrderItem) {
 function isOpen(item: OrderItem) {
   return remainingOf(item) > 0 && !item.held_reason;
 }
+const COLS = 8;   // 표 칸 수 (상품명·옵션·결제·주문 | 입고·남음·남은 수량 처리 | 메모)
 
-export default function ReceivingPanel({ items, setItems, products, setProducts, todayShipped, prepayments, reload, setMsg, search, unshippedRef }: {
+export default function ReceivingPanel({ items, setItems, products, setProducts, prepayments, reload, setMsg, search }: {
   items: OrderItem[];
   setItems: SetItems;
   products: OrderProduct[];
   setProducts: SetProducts;
-  todayShipped: Map<string, ShipmentRow[]>;   // 줄별 오늘 판매 출고 기록
   prepayments: Prepayment[];           // 미송 선결제 기록 (마이그 280)
   reload: () => Promise<void>;
   setMsg: (m: { text: string; error?: boolean } | null) => void;
   search: string;
-  unshippedRef: RefObject<number>;     // 적어 두고 안 내보낸 줄 수 — 탭을 옮길 때 부모가 물어봄
 }) {
   const today = todayKst();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [recvDraft, setRecvDraft] = useState<Record<string, string>>({});
-  const [shipDraft, setShipDraft] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const shipping = useRef(false);   // [출고] 연타로 두 번 나가지 않게
   const [soldOutFor, setSoldOutFor] = useState<OrderItem | null>(null);
   const [misongFor, setMisongFor] = useState<OrderItem | null>(null);
 
@@ -250,38 +246,6 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     }, `주문 안 함: ${itemName(item)} ${qty}장`, false);
   }
 
-  // ── 출고 ── 적은 장수를 [출고] 눌러야 나감
-  const drafted = items.filter(i => Number(shipDraft[i.id] || "0") > 0);
-  const draftQty = drafted.reduce((a, i) => a + Number(shipDraft[i.id]), 0);
-  useEffect(() => {
-    unshippedRef.current = drafted.length;
-    return () => { unshippedRef.current = 0; };
-  }, [unshippedRef, drafted.length]);
-
-  async function handleShip(list: OrderItem[]) {
-    if (shipping.current || list.length === 0) return;
-    const name = (i: OrderItem) => `${itemName(i)} ${i.variant_label ?? ""}`.trim();
-    const over = list.find(i => Number(shipDraft[i.id]) > stockOf(i));
-    if (over) { setMsg({ text: `${name(over)}: 보유 ${stockOf(over)}장보다 많습니다 — 아무것도 출고하지 않았습니다`, error: true }); return; }
-    // 접힌 날짜·검색에 가려진 줄
-    const shown = new Set([
-      ...dateGroups.filter(g => isOpenDate(g.date)).flatMap(g => g.sups), ...misongRows,
-    ].flatMap(([, rows]) => rows.map(i => i.id)));
-    const hidden = list.filter(i => !shown.has(i.id));
-    if (hidden.length > 0 && !confirm(`지금 안 보이는 줄도 같이 나갑니다:\n${hidden.map(i => `${name(i)} ${shipDraft[i.id]}장`).join("\n")}\n\n출고할까요?`)) return;
-    const sent = list.map(i => ({ itemIds: [i.id], quantity: Number(shipDraft[i.id]), label: name(i) }));
-    const qty = sent.reduce((a, r) => a + r.quantity, 0);
-    shipping.current = true;
-    const ok = await run(() => shipMany(sent, todayKst()), `출고: ${sent.length === 1 ? sent[0].label : `${sent.length}줄`} ${qty}장`);
-    shipping.current = false;
-    if (ok) setShipDraft(prev => { const n = { ...prev }; for (const i of list) delete n[i.id]; return n; });
-  }
-
-  function handleCancelSale(item: OrderItem, s: SaleOut) {
-    if (!confirm(`${itemName(item)} ${item.variant_label ?? ""} 오늘 판매 ${s.quantity}장 출고를 취소할까요? 보유로 돌아갑니다.`)) return;
-    run(() => cancelShipments(s.ids), `출고 취소: ${itemName(item)} ${s.quantity}장`);
-  }
-
   function renderRow(item: OrderItem, showDate: boolean) {
     const rest = remainingOf(item);
     const received = item.received_quantity ?? 0;
@@ -289,8 +253,6 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     const isMisong = item.held_reason === "misong";
     const isSoldOut = item.held_reason === "sold_out";
     const prepay = prepayByItem.get(item.id);
-    const sales = saleOuts(todayShipped.get(item.id) ?? []);
-    const stock = stockOf(item);
     const recvValue = recvDraft[item.id] ?? (item.received_quantity == null ? "" : String(item.received_quantity));
     const notes = [
       item.reordered_quantity ? `재주문 ${item.reordered_quantity}` : "",
@@ -362,20 +324,6 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
           )}
           {rest > 0 && !isSoldOut && notes && <div className={ws.sub + " pt-0.5"}>{notes}</div>}
         </td>
-        <td className={ws.td + " border-l border-gray-200"}>
-          {item.is_sample_request ? (
-            <span className={ws.sub} title="샘플은 빌린 물건이라 출고·재고가 아닙니다">샘플</span>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1">
-              <ShipCell label={`${itemName(item)} ${item.variant_label ?? ""}`.trim()} value={shipDraft[item.id] ?? ""} stock={stock} busy={busy} disabled={busy}
-                onChange={v => setShipDraft(prev => ({ ...prev, [item.id]: v }))} onShip={() => handleShip([item])} />
-              <span className={ws.sub + " tabular-nums whitespace-nowrap"}>
-                {stock > 0 ? `보유 ${stock}` : sales.length === 0 && (item.shipped_quantity ?? 0) > 0 ? `누적 ${item.shipped_quantity}` : ""}
-              </span>
-              <SaleChips sales={sales} busy={busy} onCancel={s => handleCancelSale(item, s)} />
-            </div>
-          )}
-        </td>
         <td className={ws.td + " px-2"}>
           <div className={ws.sub + " truncate"} title={item.memo ?? undefined}>{item.memo ?? ""}</div>
         </td>
@@ -388,7 +336,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     const restQty = openRows.reduce((a, i) => a + remainingOf(i), 0);
     return (
       <tr key={key}>
-        <td colSpan={9} className="px-2 pt-2 pb-1 bg-white border-t border-gray-200">
+        <td colSpan={COLS} className="px-2 pt-2 pb-1 bg-white border-t border-gray-200">
           <div className="flex items-center gap-2">
             <span className={ws.groupTitle}>{supplier}</span>
             <span className={ws.sub + " tabular-nums"}>{rows.length}줄{restQty > 0 ? ` · 남은 ${restQty}장` : " · 끝"}</span>
@@ -422,15 +370,14 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
         <th className={ws.th + " text-left border-l border-l-gray-200"}>입고</th>
         <th className={ws.th + " text-right"}>남음</th>
         <th className={ws.th + " text-left"}>남은 수량 처리</th>
-        <th className={ws.th + " text-left border-l border-l-gray-200"}>출고</th>
-        <th className={ws.th + " text-left"}>메모</th>
+        <th className={ws.th + " text-left border-l border-l-gray-200"}>메모</th>
       </tr>
     </thead>
   );
   const cols = (
     <colgroup>
-      <col /><col className="w-[130px]" /><col className="w-[52px]" /><col className="w-[48px]" />
-      <col className="w-[120px]" /><col className="w-[48px]" /><col className="w-[345px]" /><col className="w-[180px]" /><col className="w-[130px]" />
+      <col /><col className="w-[140px]" /><col className="w-[52px]" /><col className="w-[48px]" />
+      <col className="w-[120px]" /><col className="w-[48px]" /><col className="w-[345px]" /><col className="w-[200px]" />
     </colgroup>
   );
 
@@ -438,20 +385,16 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
     <div className="space-y-5">
       <section className="space-y-2">
         <div className="flex items-center gap-3 text-sm text-gray-700">
-          <span className="flex-1">영수증 보고 <b>입고</b> 칸에 들어온 수량 → 남은 수량은 <b>재주문 · 미송 · 주문 안 함 · 품절</b> 중 골라 주세요. 고르기 전까지 이 목록에 남습니다.</span>
-          <button type="button" disabled={busy || drafted.length === 0} onClick={() => handleShip(drafted)}
-            title="출고 칸에 장수를 적은 줄 전부 출고 — 한 줄이라도 보유보다 많으면 전부 멈춤"
-            className={ws.btnBar + tone.primary + " min-w-[170px] tabular-nums"}>
-            {drafted.length > 0 ? `모두 출고 ${drafted.length}줄 ${draftQty}장` : "모두 출고"}
-          </button>
+          <span className="flex-1">영수증 보고 <b>입고</b> 칸에 들어온 수량 → 남은 수량은 <b>재주문 · 미송 · 주문 안 함 · 품절</b> 중 골라 주세요. 고르기 전까지 이 목록에 남습니다.
+            <span className="text-gray-500"> 들어온 물건 출고는 출고·재고 화면 맨 위 &quot;오늘 들어온 것&quot;에서.</span></span>
         </div>
-        <div className="overflow-auto max-h-[calc(100vh-230px)] border border-gray-300 rounded-lg">
-          <table className={ws.table + " min-w-[1170px]"}>
+        <div className="overflow-auto max-h-[calc(100vh-260px)] border border-gray-300 rounded-lg">
+          <table className={ws.table + " min-w-[1000px]"}>
             {cols}
             {header}
             <tbody>
               {dateGroups.length === 0 && (
-                <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-500">입고할 주문이 없습니다 — 남은 수량까지 전부 처리됨</td></tr>
+                <tr><td colSpan={COLS} className="px-3 py-6 text-center text-gray-500">입고할 주문이 없습니다 — 남은 수량까지 전부 처리됨</td></tr>
               )}
               {dateGroups.map(g => {
                 const opened = isOpenDate(g.date);
@@ -460,7 +403,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
                 return (
                   <Fragment key={g.date}>
                     <tr>
-                      <td colSpan={9} className={"px-2 py-1.5 border-t " + (old ? "bg-orange-50 border-orange-200" : "bg-sky-50 border-sky-200")}>
+                      <td colSpan={COLS} className={"px-2 py-1.5 border-t " + (old ? "bg-orange-50 border-orange-200" : "bg-sky-50 border-sky-200")}>
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => setOpen(prev => ({ ...prev, [g.date]: !opened }))} aria-expanded={opened}
                             className={ws.btn + tone.off + " min-w-[190px] justify-start"}>
@@ -491,7 +434,7 @@ export default function ReceivingPanel({ items, setItems, products, setProducts,
         </h2>
         {misongCount > 0 && (
           <div className="overflow-auto border border-gray-300 rounded-lg">
-            <table className={ws.table + " min-w-[1170px]"}>
+            <table className={ws.table + " min-w-[1000px]"}>
               {cols}
               {header}
               <tbody>

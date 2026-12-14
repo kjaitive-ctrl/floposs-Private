@@ -4,7 +4,7 @@ import { styles } from "@/common/styles";
 import { useTenant } from "@/lib/TenantContext";
 import ShippingBoard from "@/components/shipping/ShippingBoard";
 
-// 입고·출고 — 입고(영수증 대조·남은 수량 처리), 출고(판매/협찬), 고객 반품·교환, 출고 이력. 마이그 249/277.
+// 출고·재고 — 출고(판매/협찬, 그날 들어온 것), 고객 반품·교환, 재고 조정, 출고 이력. 입고는 /purchase-order. 마이그 249/277.
 export default function ShippingPage() {
   const { tenant } = useTenant();
 

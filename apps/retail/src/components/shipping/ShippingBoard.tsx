@@ -1,28 +1,26 @@
 "use client";
 
-// 입고·출고 화면 (마이그 249/277).
-//   입고 (12-08): 날짜별 주문 ↔ 영수증 대조, 남은 수량 재주문·미송·주문 안 함·품절 — ReceivingPanel.
-//   출고 (12-10): 날짜별 — 그날 나간 것 + 보유 중, 지난 날짜도 수정 — ShipPanel. 여러 날 주문분은 오래된 것부터 나감.
+// 출고·재고 화면 (마이그 249/277) — 고객 쪽. (12-14 화면 나눔: 거래처 쪽 주문·입고·거래처반품은 /purchase-order)
+//   출고 (12-10): 날짜별 — 그날 나간 것 + 그날 들어온 것 + 보유 중, 지난 날짜도 수정 — ShipPanel. 여러 날 주문분은 오래된 것부터 나감.
 //   반품·교환: 출고된 상품을 검색 → [반품 접수]/[교환 접수] → 수거중 → [수거완료] (보유 +).
+//   재고 조정 (마이그 273): 출고 탭 [조정]으로 뺀 기록 — 잘못 적었으면 [취소].
 //   출고 이력: 월별 출고 기록, 협찬 받는 사람별 합계, 출고 취소.
-//   거래처반품·조정 (마이그 273): 출고 탭에서 [거래처반품]/[조정] 으로 빼고, 여기서
-//     거래처반품 처리 대기 → [처리완료](영수증 보고 금액 확정 = 그 거래처 예치금 +) / [반려](보유로 돌아옴).
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
 import { ws } from "@/common/workSheet";
-import { formatComma, parseDigits } from "@/lib/format";
-import { type OrderItem, type OrderProduct, type Prepayment, loadPrepayments, loadOrderItems, loadOrderProducts, pendingReceiveCount, cancelShipment, updateStockMove } from "@/lib/purchaseOrder";
-import ReceivingPanel from "@/components/shipping/ReceivingPanel";
+import { parseDigits } from "@/lib/format";
+import { type OrderItem, loadOrderItems, cancelShipment, updateStockMove } from "@/lib/purchaseOrder";
 import ShipPanel from "@/components/shipping/ShipPanel";
+import MoveTable from "@/components/shipping/MoveTable";
 import {
   type ClaimRow, type ShipmentRow, type StockGroup, type StockMoveRow,
-  createClaim, groupStock, loadClaims, loadDepositBalances, loadShipments, loadStockMoves,
+  createClaim, groupStock, loadClaims, loadShipments, loadStockMoves,
   matchesSearch, updateClaim,
 } from "@/lib/shipping";
 import { kstDate, kstMonthDay, todayKst } from "@/lib/kst";
 
-type Tab = "receive" | "ship" | "claim" | "supplier" | "history";
+type Tab = "ship" | "claim" | "adjust" | "history";
 interface ClaimDraft { qty?: number; memo?: string }
 
 const TH = ws.th;
@@ -36,17 +34,11 @@ function itemName(item: OrderItem | undefined) {
 }
 
 export default function ShippingBoard({ tenantId }: { tenantId: string }) {
-  const [tab, setTab] = useState<Tab>("receive");
-  const [products, setProducts] = useState<OrderProduct[]>([]);
-  // 오늘 출고 기록 — 입고 탭 출고 칸에 건별로 보여줌
-  const [todayShipments, setTodayShipments] = useState<ShipmentRow[]>([]);
-  const [prepayments, setPrepayments] = useState<Prepayment[]>([]);
+  const [tab, setTab] = useState<Tab>("ship");
   const [items, setItems] = useState<OrderItem[]>([]);
   const [claims, setClaims] = useState<ClaimRow[]>([]);
   const [shipments, setShipments] = useState<ShipmentRow[]>([]);
   const [moves, setMoves] = useState<StockMoveRow[]>([]);
-  const [deposits, setDeposits] = useState<{ counterparty_id: string; name: string; balance: number }[]>([]);
-  const [amountDrafts, setAmountDrafts] = useState<Record<string, number | undefined>>({});
   const [month, setMonth] = useState(thisMonth);
   const [kindFilter, setKindFilter] = useState<"all" | "sale" | "sponsor">("all");
   const [search, setSearch] = useState("");
@@ -59,19 +51,14 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
 
   const reload = useCallback(async () => {
     const from = new Date(`${month}-01T00:00:00+09:00`).toISOString();
-    const dayStart = new Date(`${todayKst()}T00:00:00+09:00`).toISOString();
-    const [its, cl, sh, mv, dp, td, pp] = await Promise.all([
-      loadOrderItems(tenantId), loadClaims(tenantId), loadShipments(tenantId, from), loadStockMoves(tenantId), loadDepositBalances(tenantId),
-      loadShipments(tenantId, dayStart), loadPrepayments(tenantId),
+    const [its, cl, sh, mv] = await Promise.all([
+      loadOrderItems(tenantId), loadClaims(tenantId), loadShipments(tenantId, from), loadStockMoves(tenantId),
     ]);
-    setPrepayments(pp.list);
-    setTodayShipments(td.list);
     setItems(its);
     setClaims(cl.list);
     setShipments(sh.list);
     setMoves(mv.list);
-    setDeposits(dp.list);
-    const err = cl.error ?? sh.error ?? mv.error ?? dp.error ?? pp.error;
+    const err = cl.error ?? sh.error ?? mv.error;
     if (err) setMsg({ text: `불러오기 실패: ${err}`, error: true });
     setLoading(false);
   }, [tenantId, month]);
@@ -82,14 +69,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
     return () => { alive = false; };
   }, [reload]);
 
-  // 상품 목록 — 입고 탭 품절 창(컬러·상품 품절)에서만 씀
-  useEffect(() => {
-    let alive = true;
-    loadOrderProducts(tenantId).then(p => { if (alive) setProducts(p); });
-    return () => { alive = false; };
-  }, [tenantId]);
-
-  // 입고·출고 탭에서 장수만 적고 [출고] 안 누른 줄 수 — 화면을 떠나기 전에 물어봄
+  // 출고 탭에서 장수만 적고 [출고] 안 누른 줄 수 — 화면을 떠나기 전에 물어봄
   const unshippedRef = useRef(0);
   const okToLeave = () => unshippedRef.current === 0
     || confirm(`장수만 적고 [출고] 안 누른 줄이 ${unshippedRef.current}개 있습니다. 지우고 옮길까요?`);
@@ -100,18 +80,6 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   }, []);
 
   const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
-  // 줄별 오늘 판매 출고 기록 (취소 제외)
-  const todayShipped = useMemo(() => {
-    const map = new Map<string, ShipmentRow[]>();
-    for (const s of todayShipments) {
-      if (s.cancelled_at || s.kind !== "sale") continue;
-      map.set(s.item_id, [...(map.get(s.item_id) ?? []), s]);
-    }
-    return map;
-  }, [todayShipments]);
-  const pendingCount = useMemo(() => {
-    return pendingReceiveCount(items);
-  }, [items]);
   const claimedByItem = useMemo(() => {
     const map = new Map<string, number>();
     for (const c of claims) map.set(c.item_id, (map.get(c.item_id) ?? 0) + c.quantity);
@@ -128,12 +96,8 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   }, [groups, search]);
   const collecting = claims.filter(c => c.status === "collecting");
   const collectedRecent = claims.filter(c => c.status === "collected" && (c.collected_at ?? "") >= monthAgo);
-  // 거래처반품·조정 (마이그 273)
-  const returnsWaiting = moves.filter(m => m.kind === "supplier_return" && m.status === "sent");
-  const returnsClosedRecent = moves.filter(m => m.kind === "supplier_return" && (m.status === "done" || m.status === "rejected")
-    && ((m.done_at ?? m.closed_at ?? "") >= monthAgo));
+  // 재고 조정 (마이그 273) — 거래처반품은 주문·입고 화면 [거래처반품·예치금]
   const adjustsActive = moves.filter(m => m.kind === "adjust" && m.status === "active").slice(0, 50);
-  const depositTotal = deposits.reduce((a, d) => a + d.balance, 0);
 
   const monthShipments = shipments.filter(s => kstDate(s.shipped_at).slice(0, 7) === month);
   const historyRows = monthShipments.filter(s => kindFilter === "all" || s.kind === kindFilter);
@@ -155,22 +119,11 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
     return true;
   }
 
-  function moveAction(m: StockMoveRow, action: "done" | "undone" | "rejected" | "cancel") {
+  function cancelAdjust(m: StockMoveRow) {
     const item = itemById.get(m.item_id);
     const name = `${itemName(item)} ${item?.variant_label ?? ""} ${m.quantity}장`;
-    if (action === "done") {
-      const amount = amountDrafts[m.id] ?? m.expected_amount ?? 0;
-      if (amount <= 0) { setMsg({ text: "거래처가 처리해 준 금액을 적어 주세요", error: true }); return; }
-      run(() => updateStockMove(m.id, "done", amount),
-        `처리완료: ${name} — ${item?.supplier_name ?? "거래처"} 예치금 +${formatComma(amount)}원`);
-      return;
-    }
-    const ask = action === "undone" ? `${name} 처리완료를 되돌릴까요? 예치금에서 빠지고 처리 대기로 돌아갑니다.`
-      : action === "rejected" ? `${name} 거래처가 반품을 거절했나요? 물건이 보유로 돌아옵니다.`
-      : `${name} 기록을 취소할까요? 보유로 돌아옵니다.`;
-    if (!confirm(ask)) return;
-    const ok = action === "undone" ? `처리완료 되돌림: ${name}` : action === "rejected" ? `반려 — 보유로 돌아옴: ${name}` : `취소 — 보유로 돌아옴: ${name}`;
-    run(() => updateStockMove(m.id, action), ok);
+    if (!confirm(`${name} 재고 조정을 취소할까요? 보유로 돌아옵니다.`)) return;
+    run(() => updateStockMove(m.id, "cancel"), `조정 취소 — 보유로 돌아옴: ${name}`);
   }
 
   async function handleClaim(g: StockGroup, type: "return" | "exchange") {
@@ -200,10 +153,9 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
   }
 
   const tabs: { key: Tab; label: string }[] = [
-    { key: "receive", label: `입고${pendingCount ? ` (처리 필요 ${pendingCount})` : ""}` },
     { key: "ship", label: `출고 (보유 ${stockTotal}장)` },
     { key: "claim", label: `반품·교환${collecting.length ? ` (수거중 ${collecting.length})` : ""}` },
-    { key: "supplier", label: `거래처반품·조정${returnsWaiting.length ? ` (처리 대기 ${returnsWaiting.length})` : ""}` },
+    { key: "adjust", label: "재고 조정" },
     { key: "history", label: "출고 이력" },
   ];
 
@@ -211,7 +163,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
     <div className="space-y-4">
       {/* 머리: 탭 + 검색 + 결과 문구 */}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-bold text-black">입고·출고</h1>
+        <h1 className="text-lg font-bold text-black">출고·재고</h1>
         <div className="flex rounded-lg border border-gray-300 overflow-hidden">
           {tabs.map(t => (
             <button key={t.key} type="button" onClick={() => { if (t.key === tab || !okToLeave()) return; setTab(t.key); setMsg(null); }}
@@ -225,7 +177,7 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="상품명·도매상품명·옵션·거래처 검색"
             className="w-80 h-8 px-2 text-[13px] text-black bg-white border border-gray-400 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-black" />
         )}
-        <Link href="/purchase-order" onClick={e => { if (!okToLeave()) e.preventDefault(); }} className="ml-auto text-sm text-gray-600 hover:text-black">← 주문서</Link>
+        <Link href="/purchase-order" onClick={e => { if (!okToLeave()) e.preventDefault(); }} className="ml-auto text-sm text-gray-600 hover:text-black">← 주문·입고</Link>
       </div>
       {msg && (
         <div role="status" className={msg.error ? styles.msgError : "text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2"}>{msg.text}</div>
@@ -233,9 +185,6 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
 
       {loading ? (
         <div className="text-sm text-gray-500">불러오는 중…</div>
-      ) : tab === "receive" ? (
-        <ReceivingPanel items={items} setItems={setItems} products={products} setProducts={setProducts}
-          todayShipped={todayShipped} prepayments={prepayments} reload={reload} setMsg={setMsg} search={search} unshippedRef={unshippedRef} />
       ) : tab === "ship" ? (
         <ShipPanel tenantId={tenantId} groups={groups} moves={moves} reload={reload} setMsg={setMsg} search={search} unshippedRef={unshippedRef} />
       ) : tab === "claim" ? (
@@ -318,67 +267,18 @@ export default function ShippingBoard({ tenantId }: { tenantId: string }) {
                 className="h-8 px-2 text-[13px] rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">되돌리기</button>
             )} />
         </div>
-      ) : tab === "supplier" ? (
-        <div className="space-y-6">
-          {/* 거래처별 예치금 — DB 뷰가 계산. 이체에서 쓰는 건 다음 단계(회계 연결) */}
-          <section className="space-y-2">
-            <h2 className="text-sm font-bold text-black">
-              거래처 예치금 (맡겨둔 돈) <span className="font-normal text-gray-500">합계 {formatComma(depositTotal)}원 — 거래처 영수증 보고 이체에서 직접 빼세요</span>
-            </h2>
-            <div className="flex flex-wrap gap-1.5">
-              {deposits.length === 0
-                ? <span className="text-sm text-gray-500">예치금이 있는 거래처가 없습니다</span>
-                : deposits.map(d => (
-                  <span key={d.counterparty_id} className="px-2.5 py-1 text-sm rounded-full bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
-                    {d.name} {formatComma(d.balance)}원
-                  </span>
-                ))}
-            </div>
-          </section>
-
-          <MoveTable title={`거래처 반품 처리 대기 ${returnsWaiting.length}건`} rows={returnsWaiting} itemById={itemById}
-            empty="처리 대기 중인 반품이 없습니다 — 출고 탭에서 [거래처반품]으로 보내면 여기에 생깁니다"
-            amountCell={m => (
-              <input aria-label="처리 금액" inputMode="numeric"
-                value={formatComma(amountDrafts[m.id] ?? m.expected_amount ?? 0)}
-                onFocus={e => e.target.select()}
-                onChange={e => { const v = parseDigits(e.target.value); setAmountDrafts(prev => ({ ...prev, [m.id]: v ? Number(v) : 0 })); }}
-                title={`예상액 ${formatComma(m.expected_amount ?? 0)}원 (단가×수량×1.1) — 거래처 영수증 금액으로 고치세요`}
-                className={CELL_INPUT + " text-right"} />
-            )}
-            actions={m => (
-              <>
-                <button type="button" disabled={busy} onClick={() => moveAction(m, "done")}
-                  title="거래처가 반품을 처리해 줌 — 이 금액이 그 거래처 예치금이 됩니다"
-                  className="h-8 px-2 text-[13px] font-medium rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-30">처리완료</button>
-                <button type="button" disabled={busy} onClick={() => moveAction(m, "rejected")}
-                  title="거래처가 거절 — 물건이 보유로 돌아옵니다"
-                  className="h-8 px-2 text-[13px] rounded border border-red-300 text-red-600 bg-white hover:bg-red-50 disabled:opacity-30">반려</button>
-                <button type="button" disabled={busy} onClick={() => moveAction(m, "cancel")}
-                  title="잘못 적음 — 기록 취소, 보유로 돌아옵니다"
-                  className="h-8 px-2 text-[13px] rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">취소</button>
-              </>
-            )} />
-
-          <MoveTable title={`최근 30일 처리완료·반려 ${returnsClosedRecent.length}건`} rows={returnsClosedRecent} itemById={itemById} muted
-            empty="최근 처리된 반품이 없습니다"
-            amountCell={m => m.status === "done"
-              ? <span className="block px-2 text-right tabular-nums">{formatComma(m.amount ?? 0)}</span>
-              : <span className="block px-2 text-right text-red-600">반려</span>}
-            actions={m => m.status === "done" ? (
-              <button type="button" disabled={busy} onClick={() => moveAction(m, "undone")}
-                className="h-8 px-2 text-[13px] rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">되돌리기</button>
-            ) : null} />
-
-          <MoveTable title={`재고 조정 (최근 ${adjustsActive.length}건)`} rows={adjustsActive} itemById={itemById} muted
-            empty="재고 조정 기록이 없습니다 — 출고 탭에서 [조정]으로 뺍니다"
-            amountCell={m => <span className="block px-2 truncate" title={m.reason ?? undefined}>{m.reason ?? ""}</span>}
-            amountHeader="사유"
-            actions={m => (
-              <button type="button" disabled={busy} onClick={() => moveAction(m, "cancel")}
-                className="h-8 px-2 text-[13px] rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">취소</button>
-            )} />
-        </div>
+      ) : tab === "adjust" ? (
+        <MoveTable title={`재고 조정 (최근 ${adjustsActive.length}건)`} rows={adjustsActive.filter(m => { const it = itemById.get(m.item_id);
+            const q = search.trim().toLowerCase();
+            return !q || [it?.product_name, it?.wholesale_name, it?.variant_label, it?.supplier_name].some(v => (v ?? "").toLowerCase().includes(q)); })}
+          itemById={itemById} muted
+          empty="재고 조정 기록이 없습니다 — 출고 탭에서 [조정]으로 뺍니다"
+          amountCell={m => <span className="block px-2 truncate" title={m.reason ?? undefined}>{m.reason ?? ""}</span>}
+          amountHeader="사유"
+          actions={m => (
+            <button type="button" disabled={busy} onClick={() => cancelAdjust(m)}
+              className="h-8 px-2 text-[13px] rounded border border-gray-300 text-gray-600 bg-white hover:bg-gray-50 disabled:opacity-30">취소</button>
+          )} />
       ) : (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -516,57 +416,3 @@ function ClaimTable({ title, rows, itemById, actions, empty, muted }: {
   );
 }
 
-// 거래처반품·조정 기록 표 (마이그 273) — 칸 폭 고정
-function MoveTable({ title, rows, itemById, amountCell, amountHeader, actions, empty, muted }: {
-  title: string; rows: StockMoveRow[]; itemById: Map<string, OrderItem>;
-  amountCell: (m: StockMoveRow) => React.ReactNode; amountHeader?: string;
-  actions: (m: StockMoveRow) => React.ReactNode; empty: string; muted?: boolean;
-}) {
-  return (
-    <section className="space-y-2">
-      <h2 className="text-sm font-bold text-black">{title}</h2>
-      <div className="overflow-x-auto border border-gray-200 rounded-lg">
-        <table className="w-full min-w-[1100px] table-fixed text-[13px] border-collapse">
-          <colgroup>
-            <col className="w-[72px]" /><col className="w-[120px]" /><col /><col className="w-[150px]" /><col className="w-[56px]" />
-            <col className="w-[96px]" /><col className="w-[110px]" /><col className="w-[180px]" /><col className="w-[220px]" />
-          </colgroup>
-          <thead className="bg-gray-50">
-            <tr>
-              <th className={TH + " text-left"}>보낸 날</th>
-              <th className={TH + " text-left"}>거래처</th>
-              <th className={TH + " text-left"}>상품명</th>
-              <th className={TH + " text-left"}>옵션</th>
-              <th className={TH + " text-right"}>수량</th>
-              <th className={TH + " text-right"}>예상액</th>
-              <th className={TH + " text-right"}>{amountHeader ?? "처리 금액"}</th>
-              <th className={TH + " text-left"}>메모</th>
-              <th className={TH} />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 && (
-              <tr><td colSpan={9} className="px-3 py-4 text-center text-gray-500">{empty}</td></tr>
-            )}
-            {rows.map(m => {
-              const item = itemById.get(m.item_id);
-              return (
-                <tr key={m.id} className={"border-t border-gray-100 " + (muted ? "text-gray-600" : "text-black")}>
-                  <td className="px-2 py-1.5 tabular-nums">{kstMonthDay(m.moved_at)}</td>
-                  <td className="px-2 py-1.5 truncate">{item?.supplier_name ?? ""}</td>
-                  <td className="px-2 py-1.5 truncate">{itemName(item)}</td>
-                  <td className="px-2 py-1.5 truncate">{item?.variant_label || "-"}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums">{m.quantity}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums text-gray-500">{m.expected_amount != null ? formatComma(m.expected_amount) : "-"}</td>
-                  <td className="px-2 py-1">{amountCell(m)}</td>
-                  <td className="px-2 py-1.5 truncate" title={m.memo ?? undefined}>{m.memo ?? ""}</td>
-                  <td className="px-2 py-1"><div className="flex justify-end gap-1">{actions(m)}</div></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}

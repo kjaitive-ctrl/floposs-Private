@@ -5,9 +5,10 @@
 // 거래처별로 묶어서 보여줌 — [이미지 복사]로 그 거래처 발주서를 카톡 등으로 수동 전송하는
 // 용도(정식 발주 제출(order_notes)과는 별개, 가벼운 개인 시트). 마이그 231.
 // 등록은 샘플 등록처럼 맨 위 입력 줄에서 — Enter 로 저장하면 거래처 묶음으로 들어가고 다시 입력 줄로.
-// 줄마다 메모·보류·주문 안 함·품절 — 표에서만 관리하고 이미지에는 나가지 않음. 보류·품절 줄은 이미지에서 뺌.
-// 주문은 일회성(12-08 사장 결정, 마이그 277): 입고·남은 수량 처리(재주문·미송·주문 안 함)·출고는 입고·출고 화면(/shipping).
-// 재주문 줄은 입고 화면에서 [재주문]을 누르면 오늘 날짜 새 줄로 들어옴 — 여기선 다른 줄과 똑같이 주문.
+// 줄마다 메모·보류·주문 안 함·품절·미송 — 표에서만 관리하고 이미지에는 나가지 않음. 보류·품절 줄은 이미지에서 뺌 (미송 줄은 주문이라 나감).
+// 주문은 일회성(12-08 사장 결정, 마이그 277): 입고·남은 수량 처리(재주문·미송·주문 안 함)는 같은 화면 [입고] 탭, 출고는 출고·재고 화면(/shipping).
+// [미송] (12-14) = 주문하면서 거래처가 "미송"이라 하면 여기서 바로 선결제 (입고 탭까지 안 가도 됨, 마이그 280 po_misong).
+// 재주문 줄은 입고 탭에서 [재주문]을 누르면 오늘 날짜 새 줄로 들어옴 — 여기선 다른 줄과 똑같이 주문.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { styles } from "@/common/styles";
@@ -23,6 +24,7 @@ import { loadCounterparties } from "@/lib/accounting";
 
 import SoldOutDialog, { applySoldOut } from "@/components/purchase-order/SoldOutDialog";
 import OrderProgress from "@/components/purchase-order/OrderProgress";
+import MisongDialog from "@/components/shipping/MisongDialog";
 import {
   type OrderItem, type OrderItemPatch, type OrderProduct, variantLabel, stockOf, remainingOf, orderedQtyOf, skipItem, pendingReceiveCount, saveSortOrders, unholdToToday,
   loadOrderProducts, loadOrderItems, addOrderItem, updateOrderItem, updateOrderItemAndRead, deleteOrderItem,
@@ -47,9 +49,10 @@ function hasContent(item: OrderItem) {
     || item.supplier_name?.trim() || item.variant_label?.trim() || item.quantity);
 }
 
-// 이미지로 거래처에 보낼 수 있는 줄 (주문 − 주문 안 함 > 0, 보류·품절·미송 아님).
+// 이미지로 거래처에 보낼 수 있는 줄 (주문 − 주문 안 함 > 0, 보류·품절 아님). 미송 줄은 주문이 맞으니 나감 (12-14).
 function isOrderable(item: OrderItem) {
-  return orderedQtyOf(item) > 0 && !!(item.wholesale_name || item.product_name) && !item.held_at;
+  return orderedQtyOf(item) > 0 && !!(item.wholesale_name || item.product_name)
+    && (!item.held_at || item.held_reason === "misong");
 }
 
 function formatDateLabel(date: string) {
@@ -67,7 +70,7 @@ function focusCell(id: string) {
   setTimeout(() => document.getElementById(id)?.focus(), 50);
 }
 
-export default function OrderSheet({ tenantId }: { tenantId: string }) {
+export default function OrderSheet({ tenantId, onOpenReceive }: { tenantId: string; onOpenReceive?: () => void }) {
   const [products, setProducts] = useState<OrderProduct[]>([]);
   // 회계 거래처 (id·이름) — 상품 없는 줄의 거래처 칸 후보. 고르면 ID 로 저장, 목록에 없으면 새로 만들지 물음 (마이그 272).
   const [counterparties, setCounterparties] = useState<{ id: string; name: string }[]>([]);
@@ -303,7 +306,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
 
   async function handleDelete(item: OrderItem) {
     const ask = item.reorder_of
-      ? `재주문 줄 "${item.product_name || "(이름 없음)"}"을 지울까요? 원래 주문의 남은 ${item.quantity}장은 입고·출고 화면 "처리 필요"로 돌아갑니다.`
+      ? `재주문 줄 "${item.product_name || "(이름 없음)"}"을 지울까요? 원래 주문의 남은 ${item.quantity}장은 [입고] 탭 "처리 필요"로 돌아갑니다.`
       : `"${item.product_name || "(이름 없음)"}" 행을 지울까요?`;
     if (!confirm(ask)) return;
     setStatusErr(null);
@@ -441,6 +444,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
 
   // ── 거래처 품절 (마이그 274) — 창은 SoldOutDialog (입고 화면과 공용) ──
   const [soldOutFor, setSoldOutFor] = useState<OrderItem | null>(null);
+  // [미송] 창 — 주문서에서 바로 (12-14)
+  const [misongFor, setMisongFor] = useState<OrderItem | null>(null);
 
   async function handleReleaseSoldOut(item: OrderItem) {
     if (!confirm("이 줄의 품절 표시를 풀까요? (상품·컬러 품절은 그대로 — 다시 주문할 때 고르면 해제를 물어봅니다)")) return;
@@ -553,7 +558,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
   async function handleCopyImage(supplier: string, rows: OrderItem[]) {
     const targets = rows.filter(isOrderable);
     if (targets.length === 0) return;
-    const excluded = rows.filter(i => i.held_at || (orderedQtyOf(i) === 0 && i.quantity > 0)).length;
+    const excluded = rows.filter(i => (i.held_at && i.held_reason !== "misong") || (orderedQtyOf(i) === 0 && i.quantity > 0)).length;
     const store = storeName || companyName;
     const company = companyName.replace(/^\(주\)\s*/, "주식회사 ");
     const image = renderOrderImage(`${store}/주문`, store === companyName ? "" : `(${company})`, targets.map(toImageRow));
@@ -858,7 +863,17 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 title="보류를 풀고 오늘 주문으로 옮깁니다 (이미지 복사에 포함)"
                 className={ws.btn + tone.normal}>오늘로</button>
             )}
-            {(skipped > 0 || (rest > 0 && !isSoldOut)) && (
+            {/* 미송 (12-14) — 주문하면서 거래처가 미송이라 하면 바로 선결제. 미송 취소는 입고 탭에서 */}
+            {isMisong ? (
+              <button type="button" onClick={() => onOpenReceive?.()}
+                title="미송 — 입금하고 기다리는 중. 들어오면 입고 탭에서 입고, 거래처가 취소하면 입고 탭 [미송 취소]"
+                className={ws.btn + tone.sponsor}>미송중</button>
+            ) : !isHold && !isSoldOut && rest > 0 && (
+              <button type="button" onClick={() => setMisongFor(item)}
+                title="거래처가 미송이라 함 — 먼저 결제하고 기다림 (결제일 상품매입 칸에 더해짐)"
+                className={ws.btn + tone.off}>미송</button>
+            )}
+            {!isMisong && (skipped > 0 || (rest > 0 && !isSoldOut)) && (
               <button type="button" onClick={() => handleSkip(item)}
                 title={skipped > 0 ? `주문 안 함 ${skipped}장 — 누르면 되돌리기` : "고객 취소 등으로 거래처에 안 보냄 — 기록은 남고 이미지에서 빠짐"}
                 className={ws.btn + (skipped > 0 ? tone.short : tone.off)}>
@@ -869,7 +884,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
               <button type="button" onClick={() => handleReleaseSoldOut(item)}
                 title="거래처 품절로 끝난 줄 — 누르면 이 줄 품절 표시 해제"
                 className={ws.btn + tone.danger}>품절됨</button>
-            ) : !isHold && rest > 0 && (
+            ) : !isHold && !isMisong && rest > 0 && (
               <button type="button" onClick={() => setSoldOutFor(item)}
                 title="거래처가 품절이라 안 들어옴 — 이 줄을 끝내고 상품·컬러 품절 처리"
                 className={ws.btn + tone.off}>품절</button>
@@ -877,7 +892,7 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
           </div>
         </td>
         <td className={ws.td + " border-l border-gray-200"}>
-          <OrderProgress item={item} createdDate={createdDate} today={today} rest={rest} isHold={isHold} isMisong={isMisong} />
+          <OrderProgress item={item} createdDate={createdDate} today={today} rest={rest} isHold={isHold} isMisong={isMisong} onOpenReceive={onOpenReceive} />
         </td>
         <td className={ws.td}>
           <input defaultValue={item.memo ?? ""} placeholder="메모" title={item.memo ?? undefined}
@@ -905,14 +920,17 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         </div>
         <div className="flex items-center gap-2 text-sm text-gray-700">
           <span>이 날 <b className="text-black tabular-nums">{dayItems.length}</b>줄</span>
-          {pendingCount > 0 && <Link href="/shipping" className={badge.base + badge.short} title="지난 주문 중 남은 수량을 아직 처리 안 한 줄 — 입고·출고 화면에서 재주문·미송·주문 안 함">처리 필요 {pendingCount}줄 →</Link>}
+          {pendingCount > 0 && (
+            <button type="button" onClick={() => onOpenReceive?.()} className={badge.base + badge.short}
+              title="지난 주문 중 남은 수량을 아직 처리 안 한 줄 — [입고] 탭에서 재주문·미송·주문 안 함">처리 필요 {pendingCount}줄 →</button>
+          )}
           {carriedItems.length > 0 && <span className={badge.base + badge.hold}>넘어온 보류 {carriedItems.length}줄</span>}
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Link href="/shipping"
-            title="입고(영수증 대조)·남은 수량 처리·출고·반품은 입고·출고 화면에서"
+            title="들어온 물건 출고·협찬·고객 반품교환·재고 조정은 출고·재고 화면에서"
             className={ws.btnBar + tone.normal}>
-            입고·출고 (보유 {stockTotal}장) →
+            출고·재고 (보유 {stockTotal}장) →
           </Link>
           <button type="button" onClick={() => setZigzagOpen(true)}
             title="지그재그 배송준비중 주문 엑셀을 올리면 상품을 찾아 오늘 주문서로 만듭니다 (못 찾은 건 거래처: 미분류)"
@@ -963,8 +981,8 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
                 <th className={ws.th + " text-right"}>단가</th>
                 <th className={ws.th + " text-right"}>소계</th>
                 <th className={ws.th + " text-center"}>결제</th>
-                <th className={ws.th + " text-left"}>보류·품절</th>
-                <th className={ws.th + " text-left border-l border-l-gray-200"} title="입고·재주문·미송·출고는 입고·출고 화면에서">진행</th>
+                <th className={ws.th + " text-left"}>보류·미송·품절</th>
+                <th className={ws.th + " text-left border-l border-l-gray-200"} title="입고·재주문은 [입고] 탭, 출고는 출고·재고 화면에서">진행</th>
                 <th className={ws.th + " text-left"}>메모</th>
               </tr>
             </thead>
@@ -1017,6 +1035,11 @@ export default function OrderSheet({ tenantId }: { tenantId: string }) {
         <SoldOutDialog item={soldOutFor} items={items} products={products}
           onClose={() => setSoldOutFor(null)}
           onDone={res => { const item = soldOutFor; setSoldOutFor(null); setDraftMsg({ text: applySoldOut(res, item, setItems, setProducts) }); }} />
+      )}
+      {misongFor && (
+        <MisongDialog item={misongFor} name={misongFor.product_name || misongFor.wholesale_name || "(이름 없음)"}
+          onClose={() => setMisongFor(null)}
+          onDone={text => { setMisongFor(null); setDraftMsg({ text: `${text} — 들어오면 [입고] 탭 미송 목록에서 입고` }); loadAll(); }} />
       )}
       {zigzagOpen && (
         <ZigzagImportModal tenantId={tenantId} existingOrderNos={zigzagOrderNos}

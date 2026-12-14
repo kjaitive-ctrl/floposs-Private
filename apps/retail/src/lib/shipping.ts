@@ -71,6 +71,18 @@ export function matchesSearch(g: StockGroup, q: string) {
   return [g.name, g.wholesaleName, g.option, ...g.suppliers].some(v => v.toLowerCase().includes(s));
 }
 
+// ── 그날 들어온 것 (입고 기록, 마이그 251 po_receipts) — 출고·재고 화면 날짜별 표 맨 위 ──
+// 줄(item_id)별 그날 입고 장수 합 (취소·줄임 − 포함, 0 이하는 뺌)
+export async function loadDayReceived(tenantId: string, date: string): Promise<{ byItem: Map<string, number>; error: string | null }> {
+  const { data, error } = await supabase.from("po_receipts")
+    .select("item_id, quantity").eq("tenant_id", tenantId).eq("received_on", date);
+  if (error) return { byItem: new Map(), error: error.message };
+  const byItem = new Map<string, number>();
+  for (const r of (data ?? []) as { item_id: string; quantity: number }[]) byItem.set(r.item_id, (byItem.get(r.item_id) ?? 0) + r.quantity);
+  for (const [k, v] of byItem) if (v <= 0) byItem.delete(k);
+  return { byItem, error: null };
+}
+
 // ── 출고 기록 ──
 export interface ShipmentRow {
   id: string;

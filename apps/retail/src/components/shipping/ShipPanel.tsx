@@ -1,14 +1,14 @@
 "use client";
 
 // 출고 탭 (12-10 사장: "오늘 뭘 나갔는지 못 보겠고 수정도 안 된다") — 날짜별.
-//   위 = 그날 나간 것 (보유 0 이어도 보임), 아래 = 보유 중이고 그날 안 나간 것.
+//   위 = 그날 나간 것 (보유 0 이어도 보임), 가운데 = 그날 들어온 것 (12-14), 아래 = 보유 중이고 그날 안 나간 것.
 //   판매 (12-11) = 이번에 내보낼 장수를 적고 [출고], 여러 줄은 [모두 출고] (전부 되거나 전부 안 됨, 마이그 284).
 //     적기만 해서는 저장 안 됨. 나간 건은 하나씩 보이고 × 로 취소. 협찬·거래처반품·조정 = 버튼 → 창.
 //   지난 날짜도 그날 기록으로 적고 취소 (마이그 283). 거래처반품·조정은 오늘만.
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ws, tone } from "@/common/workSheet";
 import { cancelShipment, cancelShipments, moveStock, shipItems, shipMany } from "@/lib/purchaseOrder";
-import { type SaleOut, type ShipmentRow, type StockGroup, type StockMoveRow, loadShipments, matchesSearch, saleOuts } from "@/lib/shipping";
+import { type SaleOut, type ShipmentRow, type StockGroup, type StockMoveRow, loadDayReceived, loadShipments, matchesSearch, saleOuts } from "@/lib/shipping";
 import ShipOutDialog, { type OutKind, type ShipOutForm, OUT_KINDS } from "@/components/shipping/ShipOutDialog";
 import { ShipCell, SaleChips } from "@/components/shipping/ShipCell";
 import { kstDate, todayKst } from "@/lib/kst";
@@ -34,7 +34,7 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
 }) {
   const [date, setDate] = useState(todayKst);
   const dateRef = useRef(date);                 // 저장·불러오기가 끝났을 때 아직 그 날짜를 보는지
-  const [day, setDay] = useState<{ date: string; list: ShipmentRow[] } | null>(null);
+  const [day, setDay] = useState<{ date: string; list: ShipmentRow[]; received: Map<string, number> } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});   // 묶음 → 이번에 내보낼 장수
   const [showEmpty, setShowEmpty] = useState(false);
   const [shipOut, setShipOut] = useState<{ key: string; kind: OutKind } | null>(null);
@@ -46,10 +46,14 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
   const ready = day?.date === date;
 
   const loadDay = useCallback(async (d: string) => {
-    const r = await loadShipments(tenantId, dayStartIso(d), dayStartIso(addDays(d, 1)));
+    const [r, rc] = await Promise.all([
+      loadShipments(tenantId, dayStartIso(d), dayStartIso(addDays(d, 1))),
+      loadDayReceived(tenantId, d),
+    ]);
     if (dateRef.current !== d) return;
     if (r.error) { setMsg({ text: `출고 기록 불러오기 실패: ${r.error}`, error: true }); return; }
-    setDay({ date: d, list: r.list });
+    if (rc.error) setMsg({ text: `입고 기록 불러오기 실패: ${rc.error}`, error: true });
+    setDay({ date: d, list: r.list, received: rc.byItem });
   }, [tenantId, setMsg]);
 
   useEffect(() => {
@@ -85,7 +89,12 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
   const wentOut = (g: StockGroup) => g.items.some(i => sale.has(i.id) || sponsors.has(i.id) || movedOut.has(i.id));
   const outAll = groups.filter(wentOut);
   const outRows = outAll.filter(g => matchesSearch(g, search));
-  const stockRows = groups.filter(g => !wentOut(g) && (showEmpty || g.stock > 0)
+  // 그날 들어온 것 (12-14 화면 나눔: 입고는 주문·입고 화면에서 받고, 여기선 들어온 걸 보고 바로 내보냄)
+  const receivedQty = (g: StockGroup) => ready ? g.items.reduce((a, i) => a + (day.received.get(i.id) ?? 0), 0) : 0;
+  const inAll = groups.filter(g => !wentOut(g) && receivedQty(g) > 0);
+  const inRows = inAll.filter(g => matchesSearch(g, search));
+  const inQty = inAll.reduce((a, g) => a + receivedQty(g), 0);
+  const stockRows = groups.filter(g => !wentOut(g) && receivedQty(g) === 0 && (showEmpty || g.stock > 0)
     && g.items.some(i => kstDate(i.created_at) <= date) && matchesSearch(g, search));
   const sum = (lists: Iterable<{ quantity: number }[]>) => Array.from(lists).flat().reduce((a, x) => a + x.quantity, 0);
   const saleQty = sum(sale.values());
@@ -105,7 +114,7 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
     if (saving.current || list.length === 0) return;
     const over = list.find(g => Number(drafts[g.key]) > g.stock);
     if (over) { setMsg({ text: `${over.name} ${over.option}: 보유 ${over.stock}장보다 많습니다 — 아무것도 출고하지 않았습니다`, error: true }); return; }
-    const shown = new Set([...outRows, ...stockRows].map(g => g.key));
+    const shown = new Set([...outRows, ...inRows, ...stockRows].map(g => g.key));
     const hidden = list.filter(g => !shown.has(g.key));
     if (hidden.length > 0 && !confirm(`지금 안 보이는 줄도 같이 나갑니다:\n${hidden.map(g => `${g.name} ${g.option} ${drafts[g.key]}장`).join("\n")}\n\n출고할까요?`)) return;
     const sent = list.map(g => ({ key: g.key, raw: drafts[g.key], itemIds: g.items.map(i => i.id), quantity: Number(drafts[g.key]), label: `${g.name} ${g.option}`.trim() }));
@@ -155,7 +164,7 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
     setMsg({
       text: kind === "sponsor" ? `협찬 출고(${who}) ${dateLabel(savingDate)}: ${label}`
         : kind === "adjust" ? `재고 조정(${who}): ${label} 뺌`
-        : `거래처반품 보냄(${who}): ${label} — 거래처가 처리해 주면 [거래처반품·조정] 탭에서 [처리완료]`,
+        : `거래처반품 보냄(${who}): ${label} — 거래처가 처리해 주면 주문·입고 화면 [거래처반품·예치금] 탭에서 [처리완료]`,
     });
     return null;
   }
@@ -174,9 +183,13 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
     const gSales = saleOuts(g.items.flatMap(i => sale.get(i.id) ?? []));
     const gSponsors = g.items.flatMap(i => sponsors.get(i.id) ?? []);
     const gMoves = g.items.flatMap(i => movedOut.get(i.id) ?? []);
+    const gIn = receivedQty(g);
     return (
       <tr key={g.key} className={ws.tr}>
-        <td className={ws.td + " px-2 text-black truncate"} title={g.wholesaleName ? `${g.name} (도매: ${g.wholesaleName})` : g.name}>{g.name}</td>
+        <td className={ws.td + " px-2 text-black truncate"} title={g.wholesaleName ? `${g.name} (도매: ${g.wholesaleName})` : g.name}>
+          {gIn > 0 && <span className="mr-1 px-1 rounded bg-sky-50 text-xs font-semibold text-sky-700" title={`${isToday ? "오늘" : "그날"} 입고 ${gIn}장`}>입고 {gIn}</span>}
+          {g.name}
+        </td>
         <td className={ws.td + " px-2 text-black truncate"} title={g.option}>{g.option || <span className={ws.empty}>-</span>}</td>
         <td className={ws.td + " px-2 text-gray-600 truncate"}>{g.suppliers.join(", ")}</td>
         <td className={ws.td + " px-2 " + ws.num + (g.stock > 0 ? " text-emerald-700" : " text-gray-400")}
@@ -197,7 +210,7 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
               </span>
             ))}
             {gMoves.map(m => (
-              <span key={m.id} title="취소는 [거래처반품·조정] 탭에서"
+              <span key={m.id} title={m.kind === "supplier_return" ? "취소는 주문·입고 화면 [거래처반품·예치금] 탭에서" : "취소는 [재고 조정] 탭에서"}
                 className="px-1.5 py-1 rounded bg-gray-100 text-xs font-semibold text-gray-700">
                 {m.kind === "supplier_return" ? "거래처반품" : "조정"} {m.quantity}
               </span>
@@ -284,6 +297,19 @@ export default function ShipPanel({ tenantId, groups, moves, reload, setMsg, sea
                 {outAll.length > 0 ? "검색 결과가 없습니다" : isToday ? "아직 나간 것이 없습니다 — 아래에서 장수를 적고 [출고]를 누르면 여기로 올라옵니다" : "이 날 나간 것이 없습니다"}
               </td></tr>
             ) : outRows.map(renderRow)}
+            {ready && inAll.length > 0 && (
+              <>
+                <tr>
+                  <td colSpan={COLS} className="px-2 py-2 bg-sky-50 border-y border-sky-200 text-sm text-black">
+                    <b>{isToday ? "오늘" : dateLabel(date)} 들어온 것</b>
+                    <span className="ml-2 text-gray-600 tabular-nums">{inAll.length}종 {inQty}장 — 아직 안 나감 (입고는 주문·입고 화면에서)</span>
+                  </td>
+                </tr>
+                {inRows.length === 0
+                  ? <tr><td colSpan={COLS} className="px-3 py-4 text-center text-gray-500">검색 결과가 없습니다</td></tr>
+                  : inRows.map(renderRow)}
+              </>
+            )}
             <tr>
               <td colSpan={COLS} className="px-2 py-2 bg-gray-50 border-y border-gray-200 text-sm text-black">
                 <b>보유 중</b> <span className="text-gray-600">{stockRows.length}종 — {isToday ? "오늘" : "이 날"} 안 나간 것</span>
