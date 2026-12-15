@@ -25,12 +25,13 @@ const METHOD_STYLE: Record<MatchMethod, string> = {
 
 interface Props {
   tenantId: string;
+  sheetDate: string;   // 넣을 주문서 (마이그 287)
   existingOrderNos: Set<string>;
   onClose: () => void;
   onDone: (items: OrderItem[], summary: string) => void;
 }
 
-export default function ZigzagImportModal({ tenantId, existingOrderNos, onClose, onDone }: Props) {
+export default function ZigzagImportModal({ tenantId, sheetDate, existingOrderNos, onClose, onDone }: Props) {
   const [products, setProducts] = useState<ZigzagProduct[]>([]);
   const [groups, setGroups] = useState<ZigzagGroup[]>([]);
   const [texts, setTexts] = useState<Record<number, string>>({}); // 상품 고르기 칸 입력 중 글자
@@ -77,7 +78,7 @@ export default function ZigzagImportModal({ tenantId, existingOrderNos, onClose,
     if (lines.length === 0 || busy) return;
     setBusy("save");
     setError(null);
-    const { items, error: err } = await insertLines(tenantId, lines);
+    const { items, error: err } = await insertLines(tenantId, sheetDate, lines);
     if (err) { setError(`저장 실패: ${err}`); setBusy(null); return; }
     // 연결된 상품에 지그재그 상품번호 기억 (이미 번호로 찾은 건 제외)
     const learnErrors: string[] = [];
@@ -88,7 +89,7 @@ export default function ZigzagImportModal({ tenantId, existingOrderNos, onClose,
     }
     setBusy(null);
     const summary = [
-      `지그재그 주문 ${orderCount}건 → 주문서 ${items.length}줄`,
+      `지그재그 주문 ${orderCount}건 → ${Number(sheetDate.slice(5, 7))}/${Number(sheetDate.slice(8, 10))} 주문서 ${items.length}줄`,
       unassigned ? `미분류 ${unassigned}종` : "",
       optionMissing ? `옵션 확인 ${optionMissing}줄(메모 참고)` : "",
       counts?.skipped ? `이미 올린 ${counts.skipped}건 건너뜀` : "",

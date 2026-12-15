@@ -372,14 +372,14 @@ export function planLines(groups: ZigzagGroup[]): PlannedLine[] {
 }
 
 // 줄 여러 개를 한 번에 저장 (순서 = 만든 순서)
-export async function insertLines(tenantId: string, lines: PlannedLine[]): Promise<{ items: OrderItem[]; error: string | null }> {
+export async function insertLines(tenantId: string, sheetDate: string, lines: PlannedLine[]): Promise<{ items: OrderItem[]; error: string | null }> {
   if (lines.length === 0) return { items: [], error: null };
   const { data: maxRow, error: maxErr } = await supabase.from("purchase_order_items").select("sort_order")
     .eq("tenant_id", tenantId).order("sort_order", { ascending: false }).limit(1).maybeSingle();
   if (maxErr) return { items: [], error: maxErr.message };
   const base = maxRow?.sort_order ?? 0;
   const { data, error } = await supabase.from("purchase_order_items")
-    .insert(lines.map((l, i) => ({ ...l.fields, tenant_id: tenantId, sort_order: base + i + 1 })))
+    .insert(lines.map((l, i) => ({ ...l.fields, tenant_id: tenantId, sheet_date: sheetDate, sort_order: base + i + 1 })))
     .select("*");
   if (error) return { items: [], error: error.message };
   return { items: (data ?? []) as OrderItem[], error: null };
