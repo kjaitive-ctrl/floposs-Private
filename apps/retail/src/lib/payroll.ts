@@ -171,7 +171,8 @@ export async function updateFreelancer(id: string, patch: Partial<FreelancerFiel
   return error?.message ?? null;
 }
 export interface OutsourcingRow {
-  id: string; pay_date: string; model_id: string; name: string; national_id_mask: string | null; income_code: string;
+  // pay_date = 촬영일(발생, 전표 날짜) · paid_on = 송금일 (입출금 칸, 기본 촬영일 — 마이그 286)
+  id: string; pay_date: string; paid_on: string | null; model_id: string; name: string; national_id_mask: string | null; income_code: string;
   gross: number; income_tax: number; local_tax: number; net: number; memo: string | null; counterparty: string | null;
   legal_name: string | null;   // 신고 성명 (실명, 없으면 모델명 — 마이그 264)
 }
@@ -182,7 +183,8 @@ export async function loadOutsourcingMonth(month: string): Promise<{ rows: Outso
   }));
   return { rows, error: error?.message ?? null };
 }
-export async function saveOutsourcing(id: string | null, fields: { model_id: string; pay_date: string; gross: number; memo: string | null }): Promise<string | null> {
+// 저장하면 DB 가 전표(촬영일) + 입출금 인건비·세금 칸(송금일, 실지급액)을 같이 맞춤 (마이그 263·286)
+export async function saveOutsourcing(id: string | null, fields: { model_id: string; pay_date: string; paid_on: string; gross: number; memo: string | null }): Promise<string | null> {
   const { error } = id
     ? await supabase.from("outsourcing_payments").update(fields).eq("id", id)
     : await supabase.from("outsourcing_payments").insert(fields);

@@ -20,7 +20,8 @@ interface Props { tenantId: string; anchor: Date; onAnchorChange: (d: Date) => v
 
 const firstOfMonth = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
 
-type PayRow = { pay_date: string; model_id: string; gross: string; memo: string };
+// pay_date = 촬영일(발생) · paid_on = 송금일 (입출금 칸). 송금일은 기본 촬영일, 나중에 보내면 바꿈 (마이그 286)
+type PayRow = { pay_date: string; paid_on: string; model_id: string; gross: string; memo: string };
 type PersonRow = { name: string; legal_name: string; national_id: string; counterparty_id: string; income_code: string;
   height: string; weight: string; top_size: string; bottom_size: string; shoe_size: string; body_type: string; phone: string; is_active: boolean };
 
@@ -62,25 +63,31 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
     setEditId("new");
     const today = new Date();
     const d = today.getFullYear() === year && today.getMonth() + 1 === mon ? today.toISOString().slice(0, 10) : toIso;
-    setEdit({ pay_date: d, model_id: "", gross: "", memo: "" });
+    setEdit({ pay_date: d, paid_on: d, model_id: "", gross: "", memo: "" });
   }
-  function startEdit(r: OutsourcingRow) { setEditId(r.id); setEdit({ pay_date: r.pay_date, model_id: r.model_id, gross: String(r.gross), memo: r.memo ?? "" }); }
+  function startEdit(r: OutsourcingRow) { setEditId(r.id); setEdit({ pay_date: r.pay_date, paid_on: r.paid_on ?? r.pay_date, model_id: r.model_id, gross: String(r.gross), memo: r.memo ?? "" }); }
   const cancelEdit = () => { setEditId(null); setEdit(null); };
   async function saveEdit() {
     if (!edit || !editId || saving) return;
     const gross = Number(parseDigits(edit.gross) || "0");
-    if (!edit.pay_date || !edit.model_id || gross <= 0) { setMsg({ text: "지급일·사람·총액을 채워 주세요", error: true }); return; }
+    if (!edit.pay_date || !edit.model_id || gross <= 0) { setMsg({ text: "촬영일·사람·총액을 채워 주세요", error: true }); return; }
+    const who = people.find(x => x.id === edit.model_id);
+    if (who && !who.counterparty_id) {
+      setMsg({ text: `${who.name}: 돈 받을 거래처가 없어요 — 아래 모델 목록에서 거래처를 먼저 연결해 주세요 (입출금에 자동으로 들어가야 해서)`, error: true });
+      return;
+    }
+    const paid = edit.paid_on || edit.pay_date;
     setSaving(true);
-    const e = await saveOutsourcing(editId === "new" ? null : editId, { model_id: edit.model_id, pay_date: edit.pay_date, gross, memo: edit.memo.trim() || null });
+    const e = await saveOutsourcing(editId === "new" ? null : editId, { model_id: edit.model_id, pay_date: edit.pay_date, paid_on: paid, gross, memo: edit.memo.trim() || null });
     setSaving(false);
     if (e) { setMsg({ text: `저장 실패: ${e}`, error: true }); return; }
-    const p = people.find(x => x.id === edit.model_id);
-    setMsg({ text: `저장했어요 — 전표를 만들었어요${p && !p.counterparty_id ? " (이 사람 거래처가 비어 있어요 — 아래 사람 정보에서 연결하세요)" : ""}` });
+    const md = (iso: string) => iso.slice(5).replace("-", "/");
+    setMsg({ text: `저장했어요 — 전표(촬영일 ${md(edit.pay_date)}) + 입출금 인건비·세금 ${md(paid)} 칸에 실지급액` });
     cancelEdit();
     refresh();
   }
   async function remove(r: OutsourcingRow) {
-    if (!confirm(`${r.pay_date} ${r.name} ${formatComma(r.gross)}원 지급을 지울까요? 전표도 같이 지워져요.`)) return;
+    if (!confirm(`${r.pay_date} ${r.name} ${formatComma(r.gross)}원 지급을 지울까요? 전표·입출금 칸도 같이 빠져요.`)) return;
     const e = await deleteOutsourcing(r.id);
     setMsg(e ? { text: `지우기 실패: ${e}`, error: true } : { text: "지웠어요" });
     refresh();
@@ -162,7 +169,11 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
     const set = (p: Partial<PayRow>) => setEdit({ ...edit, ...p });
     return (
       <tr key={key} className="bg-yellow-50/70">
-        <td className={td}><input type="date" value={edit.pay_date} onChange={e => set({ pay_date: e.target.value })} className={inp} /></td>
+        <td className={td}>
+          {/* 송금일이 촬영일과 같았으면 같이 따라감 */}
+          <input type="date" aria-label="촬영일" value={edit.pay_date} className={inp}
+            onChange={e => set({ pay_date: e.target.value, paid_on: edit.paid_on === edit.pay_date ? e.target.value : edit.paid_on })} />
+        </td>
         <td className={td} colSpan={3}>
           <select value={edit.model_id} onChange={e => set({ model_id: e.target.value })} className={inp}>
             <option value="">사람 고르기 (모델)</option>
@@ -171,7 +182,9 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
         </td>
         <td className={td}><input autoFocus value={edit.gross ? formatComma(edit.gross) : ""} onChange={e => set({ gross: parseDigits(e.target.value) })} placeholder="총액 (세전)" className={inp + " text-right tabular-nums"} /></td>
         <td className={tdNum + " text-gray-400 text-[12px]"} colSpan={3}>저장하면 3.3% 계산</td>
-        <td className={td}></td>
+        <td className={td} title="송금일 — 입출금 칸 날짜. 촬영 날 보내면 그대로, 나중에 보내면 바꾸세요">
+          <input type="date" aria-label="송금일" value={edit.paid_on} onChange={e => set({ paid_on: e.target.value })} className={inp} />
+        </td>
         <td className={td}><input value={edit.memo} onChange={e => set({ memo: e.target.value })} placeholder="메모 (촬영 건 등)" className={inp} /></td>
         <td className={td + " text-right whitespace-nowrap"}>
           <button type="button" onClick={saveEdit} disabled={saving} className="h-7 px-3 rounded bg-black text-white text-[12px] font-medium disabled:opacity-50">{saving ? "저장 중…" : "저장"}</button>
@@ -187,7 +200,7 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
         <button type="button" onClick={() => shift(-1)} className={btn} aria-label="지난달">‹</button>
         <div className="text-base font-semibold w-28 text-center">{label}</div>
         <button type="button" onClick={() => shift(1)} className={btn} aria-label="다음달">›</button>
-        <div className="ml-2 text-[12px] text-gray-500">통장 송금 줄 = <b>미지급금</b> · 원천세 납부 줄 = <b>예수금</b> (다음 달 10일)</div>
+        <div className="ml-2 text-[12px] text-gray-500">촬영일 = 발생 전표 · 송금일 = 입출금 <b>인건비·세금</b> 칸에 자동(미지급금) · 원천세 납부 = 예수금</div>
         <div className="ml-auto flex gap-2">
           <button type="button" onClick={copyForFiling} disabled={rows.length === 0} className={btn + " disabled:opacity-40"}>신고용 복사</button>
           <button type="button" onClick={startNew} disabled={editId !== null} className={btn + " font-medium disabled:opacity-40"}>+ 지급 추가</button>
@@ -207,7 +220,7 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
           </colgroup>
           <thead>
             <tr className="border-b border-gray-300 bg-gray-50 text-[12px] text-gray-600 whitespace-nowrap">
-              <th className="px-2 py-2 text-left">지급일</th>
+              <th className="px-2 py-2 text-left">촬영일 (발생)</th>
               <th className="px-2 py-2 text-left">성명</th>
               <th className="px-2 py-2 text-left">주민번호</th>
               <th className="px-2 py-2 text-left">업종코드</th>
@@ -215,7 +228,7 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
               <th className="px-2 py-2 text-right">소득세 3%</th>
               <th className="px-2 py-2 text-right">지방세 0.3%</th>
               <th className="px-2 py-2 text-right">실지급액</th>
-              <th className="px-2 py-2 text-left">거래처</th>
+              <th className="px-2 py-2 text-left">거래처 · 송금일</th>
               <th className="px-2 py-2 text-left">메모</th>
               <th></th>
             </tr>
@@ -236,7 +249,14 @@ export default function OutsourcingPanel({ tenantId, anchor, onAnchorChange }: P
                 <td className={tdNum}>{formatComma(r.income_tax)}</td>
                 <td className={tdNum}>{formatComma(r.local_tax)}</td>
                 <td className={tdNum + " font-semibold"}>{formatComma(r.net)}</td>
-                <td className={td}>{r.counterparty ?? <span className="text-red-600">없음</span>}</td>
+                <td className={td}>
+                  <div className="truncate">{r.counterparty ?? <span className="text-red-600">없음</span>}</div>
+                  {r.paid_on && (
+                    <div className={"text-[11px] tabular-nums " + (r.paid_on !== r.pay_date ? "text-amber-800 font-semibold" : "text-gray-500")}>
+                      송금 {r.paid_on.slice(5).replace("-", "/")}
+                    </div>
+                  )}
+                </td>
                 <td className={td + " text-gray-600"}>{r.memo ?? ""}</td>
                 <td className={td + " text-right whitespace-nowrap"}>
                   <button type="button" onClick={() => startEdit(r)} disabled={editId !== null} className={btn + " disabled:opacity-40"}>수정</button>

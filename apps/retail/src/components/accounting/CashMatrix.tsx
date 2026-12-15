@@ -25,9 +25,11 @@ import {
   type ForecastLine, loadForecastLines, addForecastLine, updateForecastLine,
   type CashGroup, type CashGroupKey, loadCashGroups, moveCashLines,
   type BankAccount, loadBankAccounts, createBankAccount, loadDayCloses, setDayClosed,
+  postponePurchaseDay,
 } from "@/lib/accounting";
 import { todayKst } from "@/lib/kst";
 import PurchaseCellPanel from "@/components/accounting/PurchaseCellPanel";
+import AutoCellPanel from "@/components/accounting/AutoCellPanel";
 import CounterpartyManagerPanel from "@/components/accounting/CounterpartyManagerPanel";
 
 // 관리(삭제 등 행 액션)를 맨 왼쪽에 — 날짜열까지 스크롤 안 해도 바로 지울 수 있게.
@@ -55,9 +57,14 @@ interface Props {
   tenantId: string;
   anchor: Date;
   onAnchorChange: (updater: (a: Date) => Date) => void;
+  onOpenOutsourcing?: () => void;   // 외주 자동 칸 창 → 외주용역비 탭으로
 }
 
-export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) {
+// 자동 줄 (마이그 285·286) = 다른 화면에서 들어오는 줄. 거래처가 붙으면 입출금에서 지우기·계정·거래처·부가세 못 바꿈.
+//   purchase = 주문·입고(입고 건·미송·에누리) → 상품매입 묶음 / outsourcing = 외주용역비 탭 지급 → 인건비·세금 묶음
+const isAutoLine = (item: CashLineItem) => !!item.kind && !!item.counterparty_id;
+
+export default function CashMatrix({ tenantId, anchor, onAnchorChange, onOpenOutsourcing }: Props) {
   const { fromIso, toIso, label, days } = monthRange(anchor);
   // 왼쪽 고정 칸 — 지금 보이는 칸 기준으로 위치 계산
   const [showBankCols, setShowBankCols] = useState(() => typeof window !== "undefined" && localStorage.getItem("cm-show-bank") === "1");
@@ -112,6 +119,11 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   const [cpPanelOpen, setCpPanelOpen] = useState(false);
   // 상품매입 — 칸 클릭 → 입고 건 목록(마이그 278), 거래처 호수
   const [purchaseCell, setPurchaseCell] = useState<{ item: CashLineItem; day: number } | null>(null);
+  // 외주 등 자동 칸 → 통로 목록 (마이그 286)
+  const [autoCell, setAutoCell] = useState<{ item: CashLineItem; day: number } | null>(null);
+  // 날짜 위 [미루기] — 그날 상품매입 통째로 (마이그 285)
+  const [postponeDay, setPostponeDay] = useState<{ day: number; to: string } | null>(null);
+  const [postponing, setPostponing] = useState(false);
   const [places, setPlaces] = useState<Map<string, CounterpartyPlace>>(new Map());
   // 출금 묶음 펼침 — 상품매입 / 판관비. 마지막 상태를 이 브라우저에 기억
   // 묶음 (마이그 255) — 입금: 매출/정산금·기타입금, 출금: 상품매입·판관비 (+ 맨 위 정산예정액).
@@ -368,19 +380,21 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     { id: "sys:sales", direction: "in", name: "매출/정산금", system_key: "sales", sort_order: 1 },
     { id: "sys:other_in", direction: "in", name: "기타입금", system_key: "other_in", sort_order: 2 },
     { id: "sys:purchase", direction: "out", name: "상품매입", system_key: "purchase", sort_order: 1 },
-    { id: "sys:expense", direction: "out", name: "판관비", system_key: "expense", sort_order: 2 },
+    { id: "sys:labor", direction: "out", name: "인건비·세금", system_key: "labor", sort_order: 2 },
+    { id: "sys:expense", direction: "out", name: "판관비", system_key: "expense", sort_order: 3 },
   ] as CashGroup[]), [groups]);
-  // 줄이 속한 묶음 — group_id 가 우선, 없으면 255 의 기본 규칙과 같게
+  // 줄이 속한 묶음 — group_id 가 우선, 없으면 255·286 의 기본 규칙과 같게
   const groupIdOf = useCallback((item: CashLineItem): string => {
     if (item.group_id && groupList.some(g => g.id === item.group_id)) return item.group_id;
     const key: CashGroupKey = item.kind === "purchase" ? "purchase"
+      : item.kind ? "labor"
       : item.direction === "out" ? "expense"
       : (item.memo || item.counterparty_id || item.account_id) ? "sales" : "other_in";
     return groupList.find(g => g.system_key === key)?.id ?? groupList.find(g => g.direction === item.direction)!.id;
   }, [groupList]);
   const itemsOfGroup = useCallback((g: CashGroup) => {
     const rows = items.filter(i => i.direction === g.direction && groupIdOf(i) === g.id);
-    return g.system_key === "purchase"
+    return g.system_key === "purchase" || g.system_key === "labor"
       ? rows.sort((a, b) => (a.counterparty?.name ?? "").localeCompare(b.counterparty?.name ?? "", "ko"))
       : rows;
   }, [items, groupIdOf]);
@@ -501,25 +515,20 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
     setCounterparties(prev => prev.filter(c => c.id !== cp.id));
   }
 
-  // 빈 행 5개를 한 번에 만들고, 그 자리에서 적요/거래처/계정을 채워 넣는 방식.
-  // 상품매입 묶음의 줄 추가는 처음부터 상품매입 줄(재고자산·과세)로 만들고 거래처 칸으로 바로 이동
+  // 빈 행 5개를 한 번에 만들고, 그 자리에서 적요/거래처/계정을 채워 넣는 방식 (직접 입력 묶음만).
+  // 자동 묶음(상품매입·인건비·세금)은 줄을 여기서 만들지 않음 — 입고·외주 지급이 생기면 DB 가 거래처 줄을 만듦 (285·286)
   async function handleAddRows(g: CashGroup) {
-    const purchase = g.system_key === "purchase";
     setAddingRows(g.id);
     setAddRowsErr(null);
-    const stock = accounts.find(a => a.system_key === "inventory");   // 이름이 아니라 system_key 로 (256)
     const base = { bank_account_id: bankId ?? undefined, ...(g.id.startsWith("sys:") ? {} : { group_id: g.id }) };
-    const { items: created, error } = purchase
-      ? await addBlankLineItems(tenantId, "out", 3, { ...base, kind: "purchase", account_id: stock?.id ?? null, vat_type: "과세", memo: "상품매입" })
-      : await addBlankLineItems(tenantId, g.direction, 5, base);
+    const { items: created, error } = await addBlankLineItems(tenantId, g.direction, 5, base);
     setAddingRows(null);
     if (error) { setAddRowsErr(error); return; }
     if (created.length === 0) { setAddRowsErr("알 수 없는 이유로 생성되지 않았어요."); return; }
-    const account = purchase && stock ? { code: stock.code, name: stock.name, gubun: stock.gubun } : null;
     // 255 적용 전 임시 묶음이면 화면에서라도 그 묶음에 보이게
-    setItems(prev => [...prev, ...created.map(c => ({ ...c, account, counterparty: null, group_id: c.group_id ?? (g.id.startsWith("sys:") ? null : g.id) }))]);
+    setItems(prev => [...prev, ...created.map(c => ({ ...c, account: null, counterparty: null, group_id: c.group_id ?? (g.id.startsWith("sys:") ? null : g.id) }))]);
     toggleGroup(g.id, g.system_key, true);
-    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-${purchase ? "name" : "memo"}`)?.focus(), 50);
+    setTimeout(() => document.getElementById(`cmcell-${created[0].id}-memo`)?.focus(), 50);
   }
 
   const rowTotal = (itemId: string) => days.reduce((s, d) => s + Number(cellValues[`${itemId}:${d}`] || 0), 0);
@@ -609,11 +618,39 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         });
   }
 
+  // 날짜 위 [미루기] — 그날 상품매입 거래처 전부를 다른 날로 (마이그 285). 기본 = 오늘(지난 날이면) / 다음 날
+  function openPostponeDay(d: number) {
+    const from = isoOf(d);
+    const today = todayKst();
+    const next = new Date(from + "T00:00:00Z");
+    next.setUTCDate(next.getUTCDate() + 1);
+    setPostponeDay({ day: d, to: from < today ? today : next.toISOString().slice(0, 10) });
+  }
+  async function handlePostponeDay() {
+    if (!postponeDay || postponing) return;
+    const from = isoOf(postponeDay.day);
+    if (postponeDay.to <= from) { setExcelMsg({ text: "뒤 날짜로만 미룰 수 있어요", error: true }); return; }
+    setPostponing(true);
+    const r = await postponePurchaseDay(from, postponeDay.to);
+    setPostponing(false);
+    if (r.error) { setExcelMsg({ text: `미루기 실패: ${r.error}`, error: true }); return; }
+    setPostponeDay(null);
+    const md = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+    setExcelMsg({
+      text: `${md(from)} 상품매입 ${r.moved.length}곳 → ${md(postponeDay.to)}`
+        + (r.skipped.length ? ` · 확정된 날이라 못 옮김: ${r.skipped.join(", ")}` : ""),
+      error: r.skipped.length > 0,
+    });
+    // 받는 날이 다른 달이면 숫자는 그 달에서 보임
+    refreshCells();
+  }
+
   // 줄 옮기기 — toId 앞/뒤로 (toId 없으면 그 묶음 맨 뒤). 다른 묶음이면 group_id 도 바꿈. 바뀐 줄만 저장, 실패하면 다시 불러옴
   async function moveLine(fromId: string, toGroupId: string, toId: string | null, after: boolean) {
     const moving = items.find(i => i.id === fromId);
     const target = groupList.find(g => g.id === toGroupId);
-    if (!moving || !target || target.system_key === "purchase" || moving.kind === "purchase") return;
+    // 자동 줄·자동 묶음(상품매입·인건비·세금)은 옮기지 않음
+    if (!moving || !target || target.system_key === "purchase" || target.system_key === "labor" || moving.kind) return;
     if (target.direction !== moving.direction || target.id.startsWith("sys:")) return;
     if (toId === fromId) return;
     const groupRows = itemsOfGroup(target).filter(i => i.id !== fromId);
@@ -641,7 +678,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
   function renderItemRow(item: CashLineItem) {
     // 지운 줄인데 이 달에 숫자가 있는 줄 — 잔액에 들어가니 보이게 두되 회색·읽기 전용
     const removed = item.is_active === false;
-    const draggable = !removed && item.kind !== "purchase";
+    const auto = isAutoLine(item);
+    const draggable = !removed && !item.kind;
     const dragging = dragId ? items.find(i => i.id === dragId) : null;
     const dropHere = dropAt && "id" in dropAt && dropAt.id === item.id && dragId !== item.id;
     return (
@@ -675,6 +713,10 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           )}
           {removed ? (
             <span className="text-[10px] text-gray-500" title="지운 줄 — 이 달 숫자가 있어서 보임. 숫자를 비우면 다음부터 안 보여요">지운 줄</span>
+          ) : auto ? (
+            <span className="inline-block px-1 rounded bg-gray-100 text-[10px] font-semibold text-gray-700"
+              title={item.kind === "purchase" ? "자동 줄 — 주문·입고에서 들어옴. 여기서 지우거나 계정·거래처를 바꿀 수 없어요"
+                : "자동 줄 — 외주용역비 탭 지급에서 들어옴. 여기서 지우거나 계정·거래처를 바꿀 수 없어요"}>자동</span>
           ) : (
             <button type="button" onClick={() => handleRemoveItem(item)} title="이 행 삭제" aria-label="이 행 삭제"
               className="inline-flex items-center justify-center w-6 h-6 rounded border border-gray-300 bg-white text-base leading-none text-gray-600 hover:border-red-500 hover:text-red-600 hover:bg-red-50">×</button>
@@ -687,6 +729,8 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               title={item.counterparty?.retail_supplier_id ? places.get(item.counterparty.retail_supplier_id)?.label : "호수 연결 없음"}>
               {(item.counterparty?.retail_supplier_id && places.get(item.counterparty.retail_supplier_id)?.label) || "상품매입"}
             </div>
+          ) : auto ? (
+            <div className="px-2 text-[11px] text-gray-600 truncate" title={item.memo ?? undefined}>{item.memo ?? ""}</div>
           ) : (
             <input
               id={`cmcell-${item.id}-memo`}
@@ -703,15 +747,22 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-sm font-bold text-red-600"
               title="계좌 정보가 빠졌어요 (은행·계좌번호·예금주) — 대량이체 엑셀에서 빠집니다. [+]로 펼쳐 채우거나 거래처 관리에서">*</span>
           )}
-          <CounterpartyCombobox
-            id={`cmcell-${item.id}-name`}
-            tenantId={tenantId} counterparties={counterparties}
-            value={item.counterparty?.name ?? ""}
-            onTextChange={text => patchItemLocal(item.id, { counterparty: item.counterparty ? { ...item.counterparty, name: text } : { id: "", name: text, account_holder: null, bank_name: null, account_number: null, memo: null } })}
-            onPick={(id, name) => saveCounterpartyForItem(item, id, name)}
-            onCreated={cp => setCounterparties(prev => [...prev, cp])}
-            onKeyDownNav={e => handleNav(e, item.id, "name")}
-          />
+          {auto ? (
+            // 자동 줄 거래처는 원래 화면이 정함 (상품 거래처 / 모델 거래처)
+            <div id={`cmcell-${item.id}-name`} tabIndex={-1} className="px-2 truncate text-black" title={item.counterparty?.name ?? undefined}>
+              {item.counterparty?.name ?? ""}
+            </div>
+          ) : (
+            <CounterpartyCombobox
+              id={`cmcell-${item.id}-name`}
+              tenantId={tenantId} counterparties={counterparties}
+              value={item.counterparty?.name ?? ""}
+              onTextChange={text => patchItemLocal(item.id, { counterparty: item.counterparty ? { ...item.counterparty, name: text } : { id: "", name: text, account_holder: null, bank_name: null, account_number: null, memo: null } })}
+              onPick={(id, name) => saveCounterpartyForItem(item, id, name)}
+              onCreated={cp => setCounterparties(prev => [...prev, cp])}
+              onKeyDownNav={e => handleNav(e, item.id, "name")}
+            />
+          )}
         </td>
         {showBankCols && <td style={frozenStyle("holder")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-holder`} defaultValue={item.counterparty?.account_holder ?? ""} placeholder="예금주" disabled={!item.counterparty_id}
@@ -732,7 +783,9 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
             className={styles.gridInput} />
         </td>}
         <td style={frozenStyle("acct")} className="bg-white border-b border-gray-100 px-1">
-          <AccountCombobox
+          {auto ? (
+            <div className="px-2 truncate text-gray-700" title="자동 줄 계정 — 바꿀 수 없어요">{item.account?.name ?? ""}</div>
+          ) : <AccountCombobox
             id={`cmcell-${item.id}-acct`}
             tenantId={tenantId} accounts={accounts} value={item.account?.name ?? ""}
             defaultGubunForNew={item.direction === "in" ? "매출" : "판관비"}
@@ -746,10 +799,12 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
               setExcelMsg({ error: true, text: `"${name}" 계정을 만들지 못했어요 — 같은 이름이 이미 있을 수 있어요 (설정 탭에서 확인)` });
             }}
             onKeyDownNav={e => handleNav(e, item.id, "acct")}
-          />
+          />}
         </td>
         <td style={frozenStyle("vat")} className="bg-white border-b border-gray-100 px-1">
-          <select
+          {auto ? (
+            <div className="px-2 text-gray-700">{item.vat_type ?? "-"}</div>
+          ) : <select
             id={`cmcell-${item.id}-vat`}
             value={item.vat_type ?? ""}
             onChange={e => saveVatType(item, e.target.value)}
@@ -757,7 +812,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           >
             <option value="">-</option>
             {VAT_TYPES.map(v => <option key={v} value={v}>{v}</option>)}
-          </select>
+          </select>}
         </td>
         <td style={frozenStyle("mgmt")} className="bg-white border-b border-gray-100 px-1">
           <input id={`cmcell-${item.id}-mgmt`} defaultValue={item.management_tag ?? ""} placeholder="관리항목"
@@ -787,6 +842,27 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                     handleDayKey(e, item.id, d);
                   }}
                   title="눌러서 입고 건 보기 · 미루기 · 단가 수정"
+                  className={styles.gridInput + " text-right cursor-pointer hover:bg-amber-50" + (locked ? " text-gray-600" : "")}
+                />
+              </td>
+            );
+          }
+          // 외주 등 자동 칸은 DB 가 통로 합계로 씀 (마이그 286) — 직접 입력 X, 눌러서 기록 목록·송금일 옮기기
+          if (item.kind) {
+            const openPanel = () => { if (item.counterparty_id) setAutoCell({ item, day: d }); };
+            return (
+              <td key={d} style={{ width: DAY_W, minWidth: DAY_W }} className={"border-b border-l border-gray-100 p-0.5" + (locked ? " bg-gray-100" : "")}>
+                <input
+                  id={`cmcell-${item.id}-${d}`}
+                  value={formatComma(cellValues[key] ?? "")}
+                  readOnly
+                  onClick={openPanel}
+                  onFocus={() => { editingCellRef.current = null; }}
+                  onKeyDown={e => {
+                    if ((e.key === "Enter" && !e.nativeEvent.isComposing) || e.key === " ") { e.preventDefault(); openPanel(); return; }
+                    handleDayKey(e, item.id, d);
+                  }}
+                  title="눌러서 들어온 기록 보기 · 송금일 옮기기"
                   className={styles.gridInput + " text-right cursor-pointer hover:bg-amber-50" + (locked ? " text-gray-600" : "")}
                 />
               </td>
@@ -831,16 +907,18 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
         {groupList.filter(g => g.direction === dir).map(g => {
           const rows = itemsOfGroup(g);
           const purchase = g.system_key === "purchase";
-          if (purchase && rows.length === 0 && !isDefaultBank) return null;   // 상품매입은 기본 통장에만
+          const labor = g.system_key === "labor";
+          const autoGroup = purchase || labor;   // 자동 묶음 — 줄이 다른 화면에서 들어옴, 여기서 줄 추가 X
+          if (autoGroup && rows.length === 0 && !isDefaultBank) return null;   // 자동 줄은 기본 통장에만
           const open = isGroupOpen(g.id, g.system_key);
-          const headBg = purchase ? "bg-amber-50" : "bg-gray-100";
+          const headBg = autoGroup ? "bg-amber-50" : "bg-gray-100";
           return (
             <Fragment key={g.id}>
               <tr
                 // 다른 묶음 줄을 머리줄에 놓으면 이 묶음 맨 뒤로 (같은 입금/출금 안에서만, 상품매입 제외)
                 onDragOver={e => {
                   const dragging = dragId ? items.find(i => i.id === dragId) : null;
-                  if (!dragging || purchase || g.direction !== dragging.direction || g.id.startsWith("sys:")) return;
+                  if (!dragging || autoGroup || g.direction !== dragging.direction || g.id.startsWith("sys:")) return;
                   e.preventDefault();
                   if (!(dropAt && "groupId" in dropAt && dropAt.groupId === g.id)) setDropAt({ groupId: g.id });
                 }}
@@ -855,8 +933,11 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                   <button type="button" onClick={() => toggleGroup(g.id, g.system_key)} aria-expanded={open}
                     className="text-xs font-bold text-black hover:underline">
                     {open ? "▼" : "▶"} {g.name}{" "}
+                    {autoGroup && <span className="ml-1 px-1 rounded bg-white border border-amber-300 text-[10px] font-semibold text-amber-900">자동</span>}{" "}
                     <span className="font-normal text-gray-600">
-                      {purchase ? `거래처 ${rows.length}곳 · 입고하면 자동으로 쌓임` : `${rows.length}줄`}
+                      {purchase ? `거래처 ${rows.length}곳 · 주문·입고에서 들어옴 (입고·미송·에누리)`
+                        : labor ? `${rows.length}줄 · 외주용역비 탭 지급이 송금일 칸으로 들어옴`
+                        : `${rows.length}줄 · 직접 입력`}
                     </span>
                   </button>
                 </td>
@@ -875,7 +956,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                 <td></td>
               </tr>
               {open && rows.map(renderItemRow)}
-              {open && renderAddRowsButton(g)}
+              {open && !autoGroup && renderAddRowsButton(g)}
             </Fragment>
           );
         })}
@@ -890,7 +971,7 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           {/* 옆으로 넘겨도 버튼이 왼쪽에 붙어 보이게 (sticky) */}
           <div className="sticky left-2 z-[1] inline-flex items-center gap-2">
             <button type="button" onClick={() => handleAddRows(g)} disabled={addingRows === g.id} className={styles.btnSmallGhost}>
-              {addingRows === g.id ? "추가 중…" : g.system_key === "purchase" ? "+ 상품매입 3줄 추가" : `+ ${g.name} 5줄 추가`}
+              {addingRows === g.id ? "추가 중…" : `+ ${g.name} 5줄 추가`}
             </button>
             {addRowsErr && <span className="text-xs text-red-600">{addRowsErr}</span>}
           </div>
@@ -976,6 +1057,34 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
           onChanged={refreshCells}
         />
       )}
+      {autoCell && autoCell.item.counterparty_id && autoCell.item.kind && autoCell.item.kind !== "purchase" && (
+        <AutoCellPanel
+          kind={autoCell.item.kind}
+          cpId={autoCell.item.counterparty_id}
+          cpName={autoCell.item.counterparty?.name ?? "거래처"}
+          payOn={isoOf(autoCell.day)}
+          cellAmount={Number(cellValues[`${autoCell.item.id}:${autoCell.day}`] || 0)}
+          closed={closedDays.has(autoCell.day)}
+          onClose={() => setAutoCell(null)}
+          onChanged={refreshCells}
+          onOpenSource={onOpenOutsourcing ? () => { setAutoCell(null); onOpenOutsourcing(); } : undefined}
+        />
+      )}
+      {postponeDay && (
+        <div className={styles.cardSm + " mb-3 flex flex-wrap items-center gap-2 border-amber-300 bg-amber-50"}>
+          <span className="text-sm text-black">
+            <b>{label.replace(/^\d+년 /, "")} {postponeDay.day}일</b> 상품매입 거래처 전부 (
+            {formatComma(purchaseDayTotal(postponeDay.day))}원) →
+          </span>
+          <input type="date" value={postponeDay.to} min={isoOf(postponeDay.day)}
+            onChange={e => setPostponeDay({ ...postponeDay, to: e.target.value })} className={styles.inputSm} />
+          <button type="button" onClick={handlePostponeDay} disabled={postponing} className={styles.btnPrimary}>
+            {postponing ? "옮기는 중…" : "전부 미루기"}
+          </button>
+          <button type="button" onClick={() => setPostponeDay(null)} className={styles.btnSmallGhost}>취소</button>
+          <span className="text-xs text-gray-600">받는 날 칸에 거래처마다 더해져요 (부가세·끝전은 영수증별 그대로). 확정된 날은 못 옮겨요.</span>
+        </div>
+      )}
       {excelMsg && (
         <div className={(excelMsg.error ? styles.msgWarn : styles.msgOk) + " mb-3 flex items-start gap-2"}>
           <span className="flex-1">{excelMsg.text}</span>
@@ -1030,6 +1139,13 @@ export default function CashMatrix({ tenantId, anchor, onAnchorChange }: Props) 
                         className="w-12 text-[10px] leading-4 rounded border border-emerald-600 text-emerald-700 bg-white hover:bg-emerald-50 disabled:opacity-25 disabled:cursor-not-allowed">
                         엑셀
                       </button>
+                      {purchaseDayTotal(d) > 0 && !closedDays.has(d) && (
+                        <button type="button" onClick={() => openPostponeDay(d)}
+                          title={`${d}일 상품매입을 거래처 전부 다른 날로 (그날 칸에 더해짐)`}
+                          className="w-12 text-[10px] leading-4 rounded border border-amber-600 text-amber-800 bg-white hover:bg-amber-50">
+                          미루기
+                        </button>
+                      )}
                       <button type="button" onClick={() => toggleDayClose(d)}
                         title={closedDays.has(d) ? "확정됨 — 누르면 풀림 (풀어야 칸을 고칠 수 있음)" : "통장과 맞췄으면 확정 — 그날 칸 전부 잠김"}
                         className={"w-12 text-[10px] leading-4 rounded border " + (closedDays.has(d)

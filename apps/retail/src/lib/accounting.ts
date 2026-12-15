@@ -55,7 +55,9 @@ export interface CashLineItem {
   memo: string | null;
   vat_type: VatType | null;
   sort_order: number;
-  kind?: "purchase" | null;   // purchase = 입고로 자동 기입되는 상품매입 줄 (마이그 251)
+  // 자동 줄 (마이그 251·286) — purchase = 입고로 쌓이는 상품매입, outsourcing = 외주용역비 탭 지급(송금일 칸).
+  // 거래처가 붙은 자동 줄은 입출금에서 지우기·계정·거래처 바꾸기 안 됨 (DB 285)
+  kind?: "purchase" | "outsourcing" | null;
   bank_account_id?: string | null;  // 통장 (마이그 253)
   group_id?: string | null;         // 묶음 (마이그 255)
   is_active?: boolean;              // false = 지운 줄인데 이 달에 숫자가 있어 보이는 줄
@@ -244,6 +246,40 @@ export async function postponePurchase(cpId: string, fromIso: string, rows: { it
   return error?.message ?? null;
 }
 
+// 날짜 하나 통째로 미루기 — 그날 상품매입(입고 건·미송 선결제·에누리/추가) 거래처 전부 (마이그 285).
+// 확정된 날이 걸린 거래처는 건너뜀
+export async function postponePurchaseDay(fromIso: string, toIso: string): Promise<{ moved: string[]; skipped: string[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("po_purchase_postpone_day", { p_from: fromIso, p_to: toIso });
+  if (error) return { moved: [], skipped: [], error: error.message };
+  const d = (data ?? {}) as { moved?: string[]; skipped?: string[] };
+  return { moved: d.moved ?? [], skipped: d.skipped ?? [], error: null };
+}
+
+// ── 입출금 통로 (마이그 286) — 다른 탭 기록이 입출금 자동 칸으로 ──
+export type AutoKind = "outsourcing";
+export interface PostingRow {
+  id: string; source_id: string; amount: number; memo: string | null;
+  source_date: string | null;   // 외주 = 촬영일 (발생)
+  person: string | null; gross: number | null; tax: number | null;
+}
+export async function loadCellPostings(kind: AutoKind, cpId: string, payOn: string): Promise<{ rows: PostingRow[]; error: string | null }> {
+  const { data, error } = await supabase.rpc("cash_postings_cell", { p_kind: kind, p_cp: cpId, p_pay_on: payOn });
+  const rows = ((data ?? []) as PostingRow[]).map(r => ({
+    ...r, amount: Number(r.amount), gross: r.gross == null ? null : Number(r.gross), tax: r.tax == null ? null : Number(r.tax),
+  }));
+  return { rows, error: error?.message ?? null };
+}
+// 송금일 옮기기 — 원천(외주 지급)의 송금일을 바꿈. 발생일(촬영일)은 그대로
+export async function movePosting(kind: AutoKind, sourceId: string, toIso: string): Promise<string | null> {
+  const { error } = await supabase.rpc("cash_posting_move", { p_kind: kind, p_source: sourceId, p_to: toIso });
+  return error?.message ?? null;
+}
+// 칸을 통로 합계로 다시 맞춤 (확정 풀고)
+export async function resyncPostingCell(kind: AutoKind, cpId: string, payOn: string): Promise<string | null> {
+  const { error } = await supabase.rpc("cash_posting_resync_cell", { p_kind: kind, p_cp: cpId, p_pay_on: payOn });
+  return error?.message ?? null;
+}
+
 // 입고 건 단가 (결제 전만, 부가세 전 단가)
 export async function setReceiptPrice(itemId: string, receivedOn: string, price: number): Promise<string | null> {
   const { error } = await supabase.rpc("po_receipt_set_price", { p_item_id: itemId, p_received_on: receivedOn, p_price: price });
@@ -409,7 +445,7 @@ export async function setDayClosed(tenantId: string, bankId: string, txnDate: st
 }
 
 // ── 줄 묶음 (마이그 255) — 입금: 매출/정산금·기타입금, 출금: 상품매입·판관비. 나중에 사장이 만들고 옮기게 할 자리 ──
-export type CashGroupKey = "sales" | "other_in" | "purchase" | "expense";
+export type CashGroupKey = "sales" | "other_in" | "purchase" | "labor" | "expense";
 export interface CashGroup { id: string; direction: "in" | "out"; name: string; system_key: CashGroupKey | null; sort_order: number }
 export async function loadCashGroups(tenantId: string): Promise<{ groups: CashGroup[]; error: string | null }> {
   const { data, error } = await supabase.from("cash_line_groups")

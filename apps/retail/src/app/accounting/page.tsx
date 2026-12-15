@@ -48,7 +48,7 @@ export default function AccountingPage() {
               </button>
             ))}
           </div>
-          {tab === "matrix" && <CashMatrix tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
+          {tab === "matrix" && <CashMatrix tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} onOpenOutsourcing={() => setTab("outsourcing")} />}
           {tab === "journal" && <JournalPanel tenantId={tenant.id} fromIso={fromIso} toIso={toIso} label={label} />}
           {tab === "settings" && <AccountSettingsPanel tenantId={tenant.id} />}
           {tab === "vat" && <VatPanel tenantId={tenant.id} anchor={anchor} onAnchorChange={setAnchor} />}
