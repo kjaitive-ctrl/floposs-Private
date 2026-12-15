@@ -1,6 +1,6 @@
 "use client";
 
-// 거래처 품절 창 (마이그 274/277) — 주문 탭·입고 탭 공용.
+// 거래처 품절 창 (마이그 274/277) — 주문서 [처리]에서.
 // 범위: 이 줄만 / 이 컬러 품절 / 상품 전체 품절. 품절 줄 = 끝난 줄(남은 수량은 더 안 기다림, 이미지에서 빠짐).
 import { useState } from "react";
 import { ws, tone } from "@/common/workSheet";

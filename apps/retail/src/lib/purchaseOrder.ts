@@ -4,7 +4,7 @@
 // 이미 적어둔 행은 그대로 남음.
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAll";
-import { kstDate, todayKst } from "@/lib/kst";
+import { todayKst } from "@/lib/kst";
 
 export interface OrderProductVariant {
   id: string;
@@ -85,6 +85,8 @@ export interface OrderItem {
   reordered_quantity?: number | null;
   skipped_quantity?: number | null;
   reorder_of?: string | null;
+  // 마이그 287 — 속한 주문서 날짜. null = 다음 주문서 대기
+  sheet_date?: string | null;
   // 마이그 239 — 보유재고 출고(누적).
   shipped_quantity?: number | null;
   shipped_at?: string | null;
@@ -119,28 +121,12 @@ export function remainingOf(item: OrderItem): number {
     - (item.reordered_quantity ?? 0) - (item.skipped_quantity ?? 0));
 }
 
-// 입고 화면 "처리 필요" — 지난 날짜 주문 중 남은 수량을 아직 처리 안 한 줄 (보류·미송·품절 제외).
-// 주문 탭 안내·입고·출고 탭 이름이 같은 숫자를 쓰도록 한 곳에서.
-export function pendingReceiveCount(items: OrderItem[]): number {
-  const today = todayKst();
-  return items.filter(i => kstDate(i.created_at) < today && !i.held_at && remainingOf(i) > 0).length;
-}
-
 // 묶음 안 줄 순서 저장 (바뀐 줄만)
 export async function saveSortOrders(changes: Map<string, number>): Promise<string | null> {
   const now = new Date().toISOString();
   const results = await Promise.all(Array.from(changes, ([id, sort_order]) =>
     supabase.from("purchase_order_items").update({ sort_order, updated_at: now }).eq("id", id)));
   return results.find(r => r.error)?.error?.message ?? null;
-}
-
-// 넘어온 보류 줄을 오늘 주문으로 — 주문일을 지금으로, 보류 풂 (여러 줄 한 번에). 아직 보류인 줄만 옮기고 옮긴 id 를 돌려줌.
-export async function unholdToToday(itemIds: string[]): Promise<{ at: string; ids: string[]; error: string | null }> {
-  const now = new Date().toISOString();
-  const { data, error } = await supabase.from("purchase_order_items")
-    .update({ created_at: now, held_at: null, held_reason: null, updated_at: now })
-    .in("id", itemIds).not("held_at", "is", null).is("held_reason", null).select("id");
-  return { at: now, ids: (data ?? []).map(r => r.id as string), error: error?.message ?? null };
 }
 
 // 거래처에 보낼 수량 (주문 − 주문 안 함) — 주문 이미지에 나가는 숫자
@@ -160,14 +146,6 @@ export async function reorderItems(itemIds: string[]): Promise<{ newIds: string[
   if (error) return { newIds: [], quantity: 0, error: error.message };
   const r = data as { item_ids: string[]; quantity: number };
   return { newIds: r.item_ids ?? [], quantity: r.quantity ?? 0, error: null };
-}
-
-// 재주문으로 만든 새 줄을 보류로 — 오늘 안 보내고 다음 주문 날 "보류" 묶음에 뜨게 (금요일에 미리 재주문).
-export async function holdItems(itemIds: string[]): Promise<string | null> {
-  const now = new Date().toISOString();
-  const { error } = await supabase.from("purchase_order_items")
-    .update({ held_at: now, held_reason: null, updated_at: now }).in("id", itemIds);
-  return error?.message ?? null;
 }
 
 // [주문 안 함] 남은 수량 중 quantity 장. 0 = 되돌리기(주문 안 함 전부 취소).
