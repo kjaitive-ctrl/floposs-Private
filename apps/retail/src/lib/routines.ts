@@ -33,6 +33,7 @@ export interface ScheduleEvent {
   memo: string | null;
   is_done: boolean; // 마이그 217
   project_id: string | null; // 마이그 234. null = 미분류
+  step_id?: string | null; // 마이그 288. 루틴 단계를 달력에 넣은 일정
   created_at: string;
 }
 // 일정 프로젝트(행) — 마이그 234. 삭제 = is_active=false(소프트, 일정 보존)
@@ -45,6 +46,7 @@ export interface ScheduleProject {
   end_date: string | null;
   memo: string | null;
   is_active: boolean;
+  template_id?: string | null; // 마이그 288. 루틴 틀로 만든 프로젝트(촬영1 …)
 }
 
 // ── 루틴 ──────────────────────────────
@@ -64,7 +66,7 @@ export async function addRoutine(tenantId: string, title: string, assignee: stri
 export async function loadEvents(tenantId: string, fromIso: string, toIso: string): Promise<ScheduleEvent[]> {
   const { data } = await supabase
     .from("schedule_events")
-    .select("id, assignee, event_date, end_date, title, memo, is_done, project_id, created_at")
+    .select("*") // 288 적용 전에도 달력이 떠야 해서 칸 지정 안 함
     .eq("tenant_id", tenantId)
     .lte("event_date", toIso)
     .gte("end_date", fromIso)
@@ -124,7 +126,7 @@ export async function setOffDay(tenantId: string, dateIso: string, isOff: boolea
 export async function loadProjects(tenantId: string, active = true): Promise<ScheduleProject[]> {
   const { data } = await supabase
     .from("schedule_projects")
-    .select("id, name, color, sort_order, start_date, end_date, memo, is_active")
+    .select("*")
     .eq("tenant_id", tenantId)
     .eq("is_active", active)
     .order("sort_order")

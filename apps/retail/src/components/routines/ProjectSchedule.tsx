@@ -12,6 +12,8 @@
 // 터치는 드래그 없이 탭만(스크롤 충돌) — 등록줄 ‹ › 로 하루씩 이동.
 // 기간으로 신규 등록 = 하루짜리 일정 N건(날짜별 완료 체크). 옛 기간 막대는 수정 모드 [날짜별로 나누기].
 // 휴무일 = 날짜 헤더 체크박스로 그 날만 지정 → 헤더+칸 전체 음영(OFF_BG).
+// 루틴(촬영1·촬영2, 마이그 288) = 단계가 있는 프로젝트. 패널(RoutinePanel)의 단계를 끌거나 눌러서 날짜에 넣음.
+// 루틴 줄은 일정이 있는 주에만 나옴 — 맞물린 촬영끼리 줄·색으로 구분하면서 달력이 안 길어지게. 단계 일정은 다른 줄로 못 옮김.
 // 지난 주는 기본 접힘(지난 달을 볼 때는 전부 펼침). 칸 맨 아래 빈 줄 = 꽉 찬 칸에서도 클릭/끌기 시작 가능.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { styles } from "@/common/styles";
@@ -21,30 +23,24 @@ import {
   loadProjects, addProject, updateProject,
   type ScheduleEvent, type ScheduleProject,
 } from "@/lib/routines";
+import {
+  loadRoutines, startRoutine, updateStep, placeStep, unplaceStep,
+  type RoutineStep, type RoutineTemplate,
+} from "@/lib/scheduleRoutines";
+import RoutinePanel from "@/components/routines/RoutinePanel";
+import { COLOR_KEYS, colorOf, pickRoutineColor } from "@/components/routines/projectColors";
 import { loadHolidays, shortHolidayName, type HolidayMap } from "@/lib/holidays";
 
 const CAL_DOW = ["월", "화", "수", "목", "금", "토", "일"];
 const SAT = 5;
 const SUN = 6;
 const OFF_BG = "bg-gray-300";
-const PROJECT_COLORS: Record<string, { chip: string; dot: string }> = {
-  sky:     { chip: "bg-sky-100 text-sky-800",         dot: "bg-sky-400" },
-  amber:   { chip: "bg-amber-100 text-amber-800",     dot: "bg-amber-400" },
-  emerald: { chip: "bg-emerald-100 text-emerald-800", dot: "bg-emerald-400" },
-  violet:  { chip: "bg-violet-100 text-violet-800",   dot: "bg-violet-400" },
-  rose:    { chip: "bg-rose-100 text-rose-800",       dot: "bg-rose-400" },
-  lime:    { chip: "bg-lime-100 text-lime-800",       dot: "bg-lime-500" },
-  cyan:    { chip: "bg-cyan-100 text-cyan-800",       dot: "bg-cyan-400" },
-  fuchsia: { chip: "bg-fuchsia-100 text-fuchsia-800", dot: "bg-fuchsia-400" },
-};
-const COLOR_KEYS = Object.keys(PROJECT_COLORS);
 const UNASSIGNED_CHIP = "bg-gray-200 text-gray-700";
 const DONE_CHIP = "bg-gray-100 text-gray-400";
 const UNASSIGNED = "__unassigned__";
 const DRAG_THRESHOLD_PX = 4;
 const LONG_RANGE_DAYS = 31; // 넘으면 등록 전 확인(날짜 잘못 골라 수백 건 생기는 것 방지)
 
-function colorOf(key: string) { return PROJECT_COLORS[key] ?? PROJECT_COLORS.sky; }
 function fmtMD(iso: string): string {
   const [, mo, da] = iso.split("-");
   return `${Number(mo)}/${Number(da)}`;
@@ -115,10 +111,12 @@ type Form = {
   isDone: boolean;
 };
 
-// 드래그 상태. select=빈 칸 끌어 기간 선택, move=막대 이동, resize-*=막대 끝 조절
+// 드래그 상태. select=빈 칸 끌어 기간 선택, move=막대 이동, resize-*=막대 끝 조절, place=패널의 루틴 단계를 날짜로
 type Drag = {
-  kind: "select" | "move" | "resize-start" | "resize-end";
+  kind: "select" | "move" | "resize-start" | "resize-end" | "place";
   ev: ScheduleEvent | null;
+  step?: RoutineStep; // place 만
+  overPanel?: boolean; // 단계 막대를 루틴 패널 위로 끌고 있음 = 놓으면 날짜 빼기
   anchorRow: string;
   anchorIso: string;
   curRow: string;
@@ -147,6 +145,9 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     id: null, projectId: UNASSIGNED, title: "", start: todayIso, end: todayIso, isDone: false,
   });
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [routines, setRoutines] = useState<{ templates: RoutineTemplate[]; steps: RoutineStep[] } | null>(null); // null = 288 적용 전
+  const [placing, setPlacing] = useState<RoutineStep | null>(null); // 단계를 누름 → 다음에 누르는 날짜로 들어감
+  const [routineErr, setRoutineErr] = useState<string | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
@@ -201,6 +202,11 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     return act;
   }, [tenantId]);
   useEffect(() => { reloadEvents(); }, [reloadEvents]);
+  const reloadRoutines = useCallback(async () => { setRoutines(await loadRoutines(tenantId)); }, [tenantId]);
+  useEffect(() => { reloadRoutines(); }, [reloadRoutines]);
+  const reloadAll = useCallback(async () => {
+    await Promise.all([reloadEvents(), reloadProjects(), reloadRoutines()]);
+  }, [reloadEvents, reloadProjects, reloadRoutines]);
   // 공휴일(대체공휴일 포함) — 날짜 헤더 빨간색+이름 표시용. 달력 범위가 연말/연초에 걸치면 두 해 모두
   const [holidays, setHolidays] = useState<HolidayMap>({});
   const gridStartYear = gridStart.getFullYear();
@@ -230,10 +236,13 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
   useEffect(() => {
     // 첫 로드 시 등록줄 프로젝트 기본값 = 첫 프로젝트
     reloadProjects().then((act) => {
-      if (act.length > 0) setForm((f) => (f.id === null && f.projectId === UNASSIGNED ? { ...f, projectId: act[0].id } : f));
+      const first = act.find((p) => !p.template_id) ?? act[0];
+      if (first) setForm((f) => (f.id === null && f.projectId === UNASSIGNED ? { ...f, projectId: first.id } : f));
     });
   }, [reloadProjects]);
 
+  const plainProjects = projects.filter((p) => !p.template_id);
+  const routineProjects = projects.filter((p) => p.template_id);
   const activeIds = new Set(projects.map((p) => p.id));
   const formProjectValid = form.projectId === UNASSIGNED || activeIds.has(form.projectId);
 
@@ -251,7 +260,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
         ...e,
         event_date: addDays(e.event_date, delta),
         end_date: addDays(e.end_date, delta),
-        project_id: dr.curRow === UNASSIGNED ? null : dr.curRow,
+        project_id: e.step_id ? e.project_id : dr.curRow === UNASSIGNED ? null : dr.curRow,
       };
     }
     if (dr.kind === "resize-end") return { ...e, end_date: dr.curIso < e.event_date ? e.event_date : dr.curIso };
@@ -267,12 +276,13 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
   // ── 행 구성: (미분류: 이 화면 범위에 미분류 일정 있을 때만, 맨 위) + 활성 프로젝트 전부 ──
   // 삭제(보관)된 프로젝트의 일정은 숨김(데이터는 보존).
   const unassignedEvents = shown.filter((e) => !e.project_id);
-  const rows: { key: string; label: string; dot: string; events: ScheduleEvent[] }[] = [
+  const rows: { key: string; label: string; dot: string; chip?: string; events: ScheduleEvent[] }[] = [
     ...(unassignedEvents.length > 0 || drag?.kind === "move"
       ? [{ key: UNASSIGNED, label: "(미분류)", dot: "bg-gray-300", events: unassignedEvents }]
       : []),
-    ...projects.map((p) => ({
+    ...[...plainProjects, ...routineProjects].map((p) => ({
       key: p.id, label: p.name, dot: colorOf(p.color).dot,
+      chip: p.template_id ? colorOf(p.color).chip : undefined, // 있으면 루틴 줄
       events: shown.filter((e) => e.project_id === p.id),
     })),
   ];
@@ -318,6 +328,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
       setEvents((prev) => prev.map((x) => (x.id === f.id ? { ...x, ...patch } : x))); // optimistic
       resetForm();
       await updateEvent(f.id, patch);
+      if (formSaved?.step_id) reloadRoutines();
     }
     reloadEvents();
   }
@@ -330,6 +341,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
       const patch = { title: f.title.trim(), event_date: f.start, end_date: f.end, project_id: projectId };
       setEvents((prev) => prev.map((x) => (x.id === f.id ? { ...x, ...patch } : x))); // optimistic
       await updateEvent(f.id, patch);
+      if (formSaved?.step_id) reloadRoutines();
     }
   }
   async function toggleFormDone() {
@@ -339,13 +351,16 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     setForm({ ...form, isDone });
     setEvents((prev) => prev.map((x) => (x.id === id ? { ...x, is_done: isDone } : x))); // optimistic
     await toggleEventDone(id, isDone);
+    if (formSaved?.step_id) reloadRoutines();
   }
   async function removeFormEvent() {
-    if (!form.id || !(await askConfirm(`'${form.title}' 일정을 삭제할까요?`))) return;
+    const isStep = !!formSaved?.step_id;
+    if (!form.id || !(await askConfirm(isStep ? `'${form.title}' 단계를 달력에서 뺄까요?\n단계는 루틴에 그대로 남습니다.` : `'${form.title}' 일정을 삭제할까요?`))) return;
     const id = form.id;
     resetForm();
     setEvents((prev) => prev.filter((x) => x.id !== id)); // optimistic
     await deleteEvent(id);
+    if (isStep) reloadRoutines();
   }
   // 선택한 일정: Delete=삭제, Esc=선택 해제. 입력칸에 커서가 있으면 글자 편집이 우선
   useEffect(() => {
@@ -370,12 +385,12 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
   }
 
   // ── 드래그(포인터) ──
-  function beginDrag(ev: React.PointerEvent, kind: Drag["kind"], rowKey: string, iso: string, target: ScheduleEvent | null) {
+  function beginDrag(ev: React.PointerEvent, kind: Drag["kind"], rowKey: string, iso: string, target: ScheduleEvent | null, step?: RoutineStep) {
     if (ev.button !== 0) return;
     ev.stopPropagation();
     if (ev.pointerType === "mouse") ev.preventDefault(); // 텍스트 선택 방지
     const dr: Drag = {
-      kind, ev: target, anchorRow: rowKey, anchorIso: iso, curRow: rowKey, curIso: iso,
+      kind, ev: target, step, anchorRow: rowKey, anchorIso: iso, curRow: rowKey, curIso: iso,
       x0: ev.clientX, y0: ev.clientY, moved: false, mouse: ev.pointerType === "mouse",
     };
     dragRef.current = dr;
@@ -392,14 +407,16 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
         if (far) { dragRef.current = null; setDrag(null); } // 터치 = 스크롤로 간주, 취소
         return;
       }
-      const cell = (document.elementFromPoint(pe.clientX, pe.clientY) as HTMLElement | null)?.closest<HTMLElement>("[data-iso]");
+      const under = document.elementFromPoint(pe.clientX, pe.clientY) as HTMLElement | null;
+      const cell = under?.closest<HTMLElement>("[data-iso]");
       const next: Drag = { ...dr, moved: dr.moved || far };
       if (cell) {
         next.curIso = cell.dataset.iso!;
         // 이동만 다른 행으로 넘어감. 기간 선택/끝 조절은 시작 행 고정
-        if (dr.kind === "move") next.curRow = cell.dataset.row!;
-      }
-      if (next.curIso !== dr.curIso || next.curRow !== dr.curRow || next.moved !== dr.moved) {
+        if (dr.kind === "move") next.curRow = cell.dataset.row ?? dr.curRow; // 날짜 머리칸 = 줄 그대로
+      } else if (dr.kind === "place") next.curIso = ""; // 달력 밖에 놓으면 아무 일도 없음
+      next.overPanel = dr.kind === "move" && !!dr.ev?.step_id && !!under?.closest("[data-routine-panel]");
+      if (next.curIso !== dr.curIso || next.curRow !== dr.curRow || next.moved !== dr.moved || next.overPanel !== !!dr.overPanel) {
         dragRef.current = next;
         setDrag(next);
       }
@@ -409,6 +426,12 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
       dragRef.current = null;
       setDrag(null);
       if (!dr) return;
+      if (dr.kind === "place") {
+        if (!dr.moved) setPlacing((p) => (p?.id === dr.step!.id ? null : dr.step!)); // 누르기 = 날짜 고르기
+        else if (dr.curIso) putStep(dr.step!, dr.curIso);
+        return;
+      }
+      if (placing && !dr.moved) { putStep(placing, dr.curIso); return; }
       if (dr.kind === "select") {
         const [s, e] = dr.anchorIso < dr.curIso ? [dr.anchorIso, dr.curIso] : [dr.curIso, dr.anchorIso];
         fillNew(dr.anchorRow, s, dr.moved ? e : s);
@@ -416,6 +439,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
       }
       if (!dr.ev) return;
       if (!dr.moved) { loadEdit(dr.ev); return; } // 클릭 = 수정 모드
+      if (dr.overPanel) { takeOut(dr.ev); return; }
       const r = dragResult(dr);
       if (!r) return;
       const patch = { event_date: r.event_date, end_date: r.end_date, project_id: r.project_id };
@@ -425,6 +449,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
         ? { ...f, start: r.event_date, end: r.end_date, projectId: r.project_id ?? UNASSIGNED }
         : f));
       await updateEvent(r.id, patch);
+      if (r.step_id) reloadRoutines();
     }
     function onCancel() { dragRef.current = null; setDrag(null); }
     window.addEventListener("pointermove", onMove);
@@ -437,12 +462,45 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     };
   }, [drag !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ── 루틴 단계 ──
+  async function putStep(s: RoutineStep, iso: string) {
+    setPlacing(null);
+    const len = s.event ? dayDiff(s.event.event_date, s.event.end_date) : 0; // 며칠짜리였으면 길이 유지
+    setRoutineErr(await placeStep(tenantId, s, iso, addDays(iso, len)));
+    if (form.id && form.id === s.event?.id) resetForm();
+    await Promise.all([reloadEvents(), reloadRoutines()]);
+  }
+  async function takeOut(e: ScheduleEvent) {
+    setEvents((prev) => prev.filter((x) => x.id !== e.id)); // optimistic
+    if (form.id === e.id) resetForm();
+    setRoutineErr(await unplaceStep(e.id));
+    await Promise.all([reloadEvents(), reloadRoutines()]);
+  }
+  async function toggleStep(s: RoutineStep) {
+    const isDone = !s.is_done;
+    setRoutines((r) => r && { ...r, steps: r.steps.map((x) => (x.id === s.id ? { ...x, is_done: isDone } : x)) }); // optimistic
+    if (form.id && form.id === s.event?.id) setForm((f) => ({ ...f, isDone }));
+    setRoutineErr(await updateStep(s.id, { is_done: isDone }));
+    await Promise.all([reloadEvents(), reloadRoutines()]);
+  }
+  async function startFrom(t: RoutineTemplate) {
+    const open = routineProjects.filter((p) => routines?.steps.some((s) => s.project_id === p.id && !s.is_done));
+    setRoutineErr(await startRoutine(t.id, pickRoutineColor(open.map((p) => p.color))));
+    await reloadAll();
+  }
+  useEffect(() => {
+    if (!placing) return;
+    function onKey(ke: KeyboardEvent) { if (ke.key === "Escape") setPlacing(null); }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [placing]);
+
   // ── 프로젝트 인라인 관리 ──
   async function createProject() {
     const name = newProject.trim();
     if (!name) return;
     setNewProject("");
-    const color = COLOR_KEYS[projects.length % COLOR_KEYS.length];
+    const color = COLOR_KEYS[plainProjects.length % COLOR_KEYS.length];
     const maxOrder = projects.reduce((mx, p) => Math.max(mx, p.sort_order), 0);
     await addProject(tenantId, name, color, maxOrder + 1);
     reloadProjects();
@@ -465,13 +523,13 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
   // 순서 이동: 이웃과 자리 바꾼 뒤 index 로 sort_order 재정렬(어긋난 것만 업데이트)
   async function move(idx: number, dir: -1 | 1) {
     const to = idx + dir;
-    if (to < 0 || to >= projects.length) return;
-    const next = [...projects];
+    if (to < 0 || to >= plainProjects.length) return;
+    const next = [...plainProjects];
     [next[idx], next[to]] = [next[to], next[idx]];
     const changed = next
       .map((p, i) => ({ p, i: i + 1 }))
       .filter(({ p, i }) => p.sort_order !== i);
-    setProjects(next.map((p, i) => ({ ...p, sort_order: i + 1 }))); // optimistic
+    setProjects([...next.map((p, i) => ({ ...p, sort_order: i + 1 })), ...routineProjects]); // optimistic
     await Promise.all(changed.map(({ p, i }) => updateProject(p.id, { sort_order: i })));
   }
   async function removeProject(p: ScheduleProject) {
@@ -480,12 +538,14 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     if (form.projectId === p.id) setForm((f) => ({ ...f, projectId: UNASSIGNED }));
     await updateProject(p.id, { is_active: false });
     reloadProjects();
+    reloadRoutines();
   }
   async function restoreProject(p: ScheduleProject) {
     const maxOrder = projects.reduce((mx, x) => Math.max(mx, x.sort_order), 0);
     setArchived((prev) => prev.filter((x) => x.id !== p.id)); // optimistic
     await updateProject(p.id, { is_active: true, sort_order: maxOrder + 1 });
     reloadProjects();
+    reloadRoutines();
   }
 
   const editing = form.id !== null;
@@ -495,7 +555,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     <div className="p-3 pb-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider mr-1">프로젝트</span>
-        {projects.map((p, i) => renamingId === p.id ? (
+        {plainProjects.map((p, i) => renamingId === p.id ? (
           <input key={p.id} value={renameText} onChange={(e) => setRenameText(e.target.value)} autoFocus
             onKeyDown={(e) => { if (e.key === "Enter") saveRename(); if (e.key === "Escape") setRenamingId(null); }}
             onBlur={saveRename}
@@ -508,7 +568,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
             <span className="hidden group-hover:flex items-center gap-1 ml-0.5">
               <button onClick={() => move(i, -1)} disabled={i === 0} title="앞으로"
                 className="text-gray-300 hover:text-black disabled:invisible">‹</button>
-              <button onClick={() => move(i, 1)} disabled={i === projects.length - 1} title="뒤로"
+              <button onClick={() => move(i, 1)} disabled={i === plainProjects.length - 1} title="뒤로"
                 className="text-gray-300 hover:text-black disabled:invisible">›</button>
               <button onClick={() => removeProject(p)} title="삭제" className="text-gray-300 hover:text-rose-500">✕</button>
             </span>
@@ -540,6 +600,19 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     </div>
   );
 
+  const routinePanel = routines && (
+    <RoutinePanel tenantId={tenantId} todayIso={todayIso} templates={routines.templates} projects={routineProjects} steps={routines.steps}
+      placingId={placing?.id ?? null} dropActive={!!drag?.overPanel}
+      onStart={startFrom} onStepPointerDown={(ev, s) => beginDrag(ev, "place", "", "", null, s)} onToggleDone={toggleStep}
+      onRename={async (p, name) => {
+        setProjects((prev) => prev.map((x) => (x.id === p.id ? { ...x, name } : x))); // optimistic
+        await updateProject(p.id, { name });
+      }}
+      onCycleColor={cycleColor} onRemove={removeProject} askConfirm={askConfirm} onChanged={reloadAll} onError={setRoutineErr} />
+  );
+  const projectNameOf = (id: string) => projects.find((p) => p.id === id)?.name ?? "";
+  const dropIso = drag?.kind === "place" && drag.moved ? drag.curIso : "";
+
   return (
     <div className="flex gap-4 items-start">
       <div className="flex-1 min-w-0 max-w-6xl mx-auto space-y-3">
@@ -557,11 +630,25 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
           {/* 좁은 화면(우측 패널 숨김)에서만 여기에 프로젝트 바 */}
           <div className="xl:hidden">{projectBar}</div>
 
+          {placing && (
+            <div className="flex items-center gap-2 px-3 py-2 bg-sky-50 text-sm text-black xl:rounded-t-xl">
+              <span className="flex-1"><b>{projectNameOf(placing.project_id)} {placing.title}</b> 넣을 날짜를 달력에서 누르세요</span>
+              <button onClick={() => setPlacing(null)} className={styles.btnSmallGhost}>취소</button>
+            </div>
+          )}
+          {routineErr && (
+            <div className={`${styles.msgError} m-2 flex items-center gap-2`}>
+              <span className="flex-1">{routineErr}</span>
+              <button onClick={() => setRoutineErr(null)} aria-label="닫기">✕</button>
+            </div>
+          )}
+
           {/* 등록줄 (신규/수정 겸용) */}
           <div className={"flex flex-wrap items-center gap-1.5 px-3 py-2 border-t xl:border-t-0 rounded-b-xl xl:rounded-xl " +
             (editing ? "bg-amber-50 border-amber-200" : "bg-gray-50 border-gray-100")}>
             {editing && <span className="text-xs font-bold text-amber-700 shrink-0">수정중 ▸</span>}
             <select value={formProjectValid ? form.projectId : UNASSIGNED}
+              disabled={!!formSaved?.step_id}
               onChange={(e) => setForm({ ...form, projectId: e.target.value })}
               className={`${smallInput} w-auto max-w-[9rem]`}>
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -591,15 +678,18 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                   className={"text-xs " + (form.isDone ? "text-emerald-600 hover:text-emerald-700" : "text-gray-400 hover:text-emerald-600")}>
                   {form.isDone ? "✓ 완료됨" : "완료"}
                 </button>
-                {formSaved && formSaved.event_date !== formSaved.end_date && (
+                {formSaved && !formSaved.step_id && formSaved.event_date !== formSaved.end_date && (
                   <button onClick={splitFormEvent} className="text-xs text-gray-400 hover:text-black">날짜별로 나누기</button>
                 )}
-                <button onClick={removeFormEvent} className="text-xs text-gray-400 hover:text-rose-500">삭제</button>
+                <button onClick={removeFormEvent} className="text-xs text-gray-400 hover:text-rose-500">{formSaved?.step_id ? "달력에서 빼기" : "삭제"}</button>
                 <button onClick={resetForm} className="text-xs text-gray-400 hover:text-black">취소</button>
               </>
             )}
           </div>
         </div>
+
+        {/* 좁은 화면: 루틴 패널은 달력 위 */}
+        <div className="xl:hidden">{routinePanel}</div>
 
         {/* 달력 — 주 블록 × 프로젝트 행 */}
         <div className="bg-white border border-gray-200 rounded-xl p-4">
@@ -630,8 +720,9 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                       const isOff = offDays.has(slot.iso);
                       const dowColor = isOff ? "text-gray-700" : ci === SUN || holiday ? "text-rose-400" : ci === SAT ? "text-blue-400" : "text-gray-400";
                       return (
-                        <div key={slot.iso} title={holiday ? holiday.join(", ") : undefined}
-                          className={"flex items-center gap-1 px-1.5 py-1 text-xs min-w-0 " + (isOff ? `${OFF_BG} ` : "") + (slot.inMonth ? "" : "opacity-40")}>
+                        <div key={slot.iso} data-iso={slot.iso} title={holiday ? holiday.join(", ") : undefined}
+                          onClick={(ev) => { if (placing && !(ev.target as HTMLElement).closest("input")) putStep(placing, slot.iso); }}
+                          className={"flex items-center gap-1 px-1.5 py-1 text-xs min-w-0 " + (dropIso === slot.iso ? "bg-sky-200 " : isOff ? `${OFF_BG} ` : "") + (slot.inMonth ? "" : "opacity-40")}>
                           <span className={dowColor}>{CAL_DOW[ci]}</span>
                           <span className={"w-5 h-5 shrink-0 flex items-center justify-center rounded-full " +
                             (isToday ? "bg-black text-white font-bold" : holiday ? "text-rose-500" : "text-gray-700")}>
@@ -650,12 +741,19 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                   {rows.length === 0 ? (
                     <div className="text-xs text-gray-300 py-3 text-center">위에서 프로젝트를 추가하세요</div>
                   ) : rows.map((row) => {
-                    const { cols } = layoutWeek(week, row.events);
+                    const { cols, maxLanes } = layoutWeek(week, row.events);
+                    if (row.chip && maxLanes === 0) return null; // 루틴 줄은 일정 있는 주에만
                     return (
                       <div key={row.key} className="grid border-b border-gray-50 last:border-b-0" style={GRID_COLS}>
                         <div className="sticky left-0 bg-white z-10 flex items-start gap-1.5 px-2 py-1.5 text-xs border-r border-gray-100">
-                          <span className={`mt-[3px] w-2 h-2 rounded-full shrink-0 ${row.dot}`} />
-                          <span className="text-gray-700 truncate" title={row.label}>{row.label}</span>
+                          {row.chip ? (
+                            <span className={`px-1.5 py-0.5 rounded font-bold truncate ${row.chip}`} title={row.label}>{row.label}</span>
+                          ) : (
+                            <>
+                              <span className={`mt-[3px] w-2 h-2 rounded-full shrink-0 ${row.dot}`} />
+                              <span className="text-gray-700 truncate" title={row.label}>{row.label}</span>
+                            </>
+                          )}
                         </div>
                         {cols.map((col, ci) => {
                           const inMonth = week[ci].inMonth;
@@ -666,7 +764,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                             <div key={col.iso} data-iso={col.iso} data-row={row.key}
                               onPointerDown={(ev) => beginDrag(ev, "select", row.key, col.iso, null)}
                               className={"group/cell min-h-[30px] pt-1 flex flex-col gap-[2px] cursor-pointer border-r border-gray-50 last:border-r-0 " +
-                                (inSel ? "bg-sky-100/70 " : isFormTarget ? "bg-sky-50 " : offDays.has(col.iso) ? `${OFF_BG} ` : isToday ? "bg-amber-50/50 " : "hover:bg-gray-50 ") +
+                                (inSel || dropIso === col.iso ? "bg-sky-100/70 " : isFormTarget ? "bg-sky-50 " : offDays.has(col.iso) ? `${OFF_BG} ` : isToday ? "bg-amber-50/50 " : "hover:bg-gray-50 ") +
                                 (inMonth ? "" : "opacity-50")}>
                               {col.lanes.map((seg, li) => {
                                 if (!seg) return <div key={li} className="h-[18px]" />;
@@ -675,7 +773,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                                 const showLabel = seg.isStart || ci === 0;
                                 const isDragging = drag?.moved && drag.ev?.id === e.id;
                                 const isEditing = form.id === e.id;
-                                const tip = e.title +
+                                const tip = (e.step_id ? `${row.label} · ` : "") + e.title +
                                   (e.event_date !== e.end_date ? ` (${fmtMD(e.event_date)}~${fmtMD(e.end_date)})` : "");
                                 return (
                                   <div key={li} title={tip}
@@ -713,7 +811,8 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
           </div>
         </div>
       </div>
-      <aside className="hidden xl:block w-[32rem] shrink-0 sticky top-16 space-y-3">
+      <aside className="hidden xl:block w-[32rem] shrink-0 sticky top-16 max-h-[calc(100vh-5rem)] overflow-y-auto space-y-3">
+        {routinePanel}
         <div className="bg-white border border-gray-200 rounded-xl">{projectBar}</div>
         {side}
       </aside>

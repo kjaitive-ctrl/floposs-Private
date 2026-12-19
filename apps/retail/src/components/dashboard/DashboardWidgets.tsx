@@ -3,7 +3,7 @@
 // 대시보드 위젯 모음 (모듈화). 날씨(Open-Meteo 11일) · 다가오는 일정.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { isoDate, loadEvents, type ScheduleEvent } from "@/lib/routines";
+import { isoDate, loadEvents, loadProjects, type ScheduleEvent } from "@/lib/routines";
 
 const DOW = ["일", "월", "화", "수", "목", "금", "토"];
 
@@ -72,8 +72,13 @@ export function UpcomingScheduleWidget({ tenantId }: { tenantId: string }) {
     (async () => {
       const today = new Date();
       const to = new Date(today); to.setDate(to.getDate() + 14);
-      const ev = await loadEvents(tenantId, isoDate(today), isoDate(to));
-      if (!c) { setEvents(ev); setLoading(false); }
+      const [ev, pj] = await Promise.all([loadEvents(tenantId, isoDate(today), isoDate(to)), loadProjects(tenantId)]);
+      // 루틴 단계는 "촬영1 기획"처럼 어느 촬영인지 붙임. 삭제된 루틴의 단계는 뺌
+      const name = new Map(pj.map((p) => [p.id, p.name]));
+      const shown = ev
+        .filter((e) => !e.step_id || (e.project_id && name.has(e.project_id)))
+        .map((e) => (e.step_id ? { ...e, title: `${name.get(e.project_id!)} ${e.title}` } : e));
+      if (!c) { setEvents(shown); setLoading(false); }
     })();
     return () => { c = true; };
   }, [tenantId]);
