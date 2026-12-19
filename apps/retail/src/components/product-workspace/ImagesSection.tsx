@@ -12,7 +12,7 @@ import { sanitizeFilename } from "@/lib/format";
 //   - 사이즈 카드 하단 항상 표시. 호버 시 ✕ 삭제.
 //   - Google Drive 식 선택: 카드 클릭 = 선택 토글. 선택 시 상단 액션바 (다운로드 / URL복사).
 //   - 업로드 순차 (원본 보존) + 진행률 디테일 (5/40, 현재 파일명, %) + 실패 skip.
-//   - 대표/순서 UI 제거. DB 컬럼(is_main/sort_order) 유지 — 미래 export 시 활용.
+//   - 순서 = 카드를 끌어서 변경 (sort_order). 카페24 전송·썸네일 GIF 도 이 순서를 따름. 대표(is_main) UI 없음.
 //   - 업로드 등 진행 중에는 onBusyChange 로 알려 작업 창이 닫히거나 상품이 바뀌지 않게 함.
 
 type Props = {
@@ -72,6 +72,29 @@ function filenameFromUrl(url: string): string {
 
 const INTERNAL_MIME = "application/x-floposs-image-id";
 
+type DropTarget = { id: string; after: boolean };
+
+function sectionRows(rows: ImageRow[], type: ImageType): ImageRow[] {
+  return rows.filter(r => r.image_type === type).sort((a, b) => a.sort_order - b.sort_order);
+}
+
+// 커서에서 가장 가까운 카드와 그 앞/뒤. 카드 사이 틈이나 줄 끝 빈칸에 놓아도 자리가 정해진다.
+function findDropTarget(e: React.DragEvent): DropTarget | null {
+  let best: DropTarget | null = null;
+  let bestDist = Infinity;
+  for (const el of e.currentTarget.querySelectorAll<HTMLElement>("[data-image-id]")) {
+    const r = el.getBoundingClientRect();
+    const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right);
+    const dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom);
+    const dist = dx * dx + dy * dy;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = { id: el.dataset.imageId!, after: e.clientX > r.left + r.width / 2 };
+    }
+  }
+  return best;
+}
+
 export default function ImagesSection({ productId, productName, onBusyChange, onSaved }: Props) {
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<ImageRow[]>([]);
@@ -83,6 +106,9 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
   const [fails, setFails] = useState<FailEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [dragOverSection, setDragOverSection] = useState<ImageType | null>(null);
+  // 카드를 놓을 자리 (파란 선) + 이동 저장 중
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [moving, setMoving] = useState(false);
   // Google Drive 식 선택
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // 다중 다운로드 (ZIP 생성) 진행 상태
@@ -103,7 +129,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
   const fileRef = useRef<HTMLInputElement>(null);
   const pendingTypeRef = useRef<ImageType>("thumbnail");
 
-  const busy = uploading || downloading || deleting || stamping;
+  const busy = uploading || downloading || deleting || stamping || moving;
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
   const fetchImages = useCallback(async () => {
@@ -265,16 +291,52 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
     onSaved(productId);
   }
 
-  async function changeImageType(rowId: string, newType: ImageType) {
-    const row = rows.find(r => r.id === rowId);
-    if (!row || row.image_type === newType) return;
-    const sameType = rows.filter(r => r.image_type === newType);
-    const newSort = sameType.length > 0 ? Math.max(...sameType.map(r => r.sort_order)) + 1 : 0;
-    await supabase.from("product_images")
-      .update({ image_type: newType, sort_order: newSort })
-      .eq("id", rowId);
-    await fetchImages();
-    onSaved(productId);
+  // 카드 이동 — 같은 분류 안 순서 변경 + 다른 분류로 이동을 한 번에 처리.
+  // target = 놓을 자리(기준 카드의 앞/뒤). 없으면 그 분류 맨 뒤.
+  async function moveImages(ids: string[], targetType: ImageType, target: DropTarget | null) {
+    const moved = new Set(ids);
+    // 여러 장은 선택한 순서가 아니라 화면에 보이던 순서대로 옮긴다
+    const movedRows = IMAGE_TYPES.flatMap(t => sectionRows(rows, t.code)).filter(r => moved.has(r.id));
+    if (movedRows.length === 0) return;
+
+    const section = sectionRows(rows, targetType);
+    const targetIdx = target ? section.findIndex(r => r.id === target.id) : -1;
+    const cut = targetIdx < 0 ? section.length : targetIdx + (target?.after ? 1 : 0);
+    const ordered = [
+      ...section.slice(0, cut).filter(r => !moved.has(r.id)),
+      ...movedRows,
+      ...section.slice(cut).filter(r => !moved.has(r.id)),
+    ];
+    if (ordered.length === section.length && ordered.every((r, i) => r.id === section[i].id)) return;
+
+    const changes = ordered
+      .map((r, i) => ({ row: r, sort: i }))
+      .filter(c => c.row.sort_order !== c.sort || c.row.image_type !== targetType);
+    const sortById = new Map(changes.map(c => [c.row.id, c.sort]));
+
+    setMoving(true);
+    setError(null);
+    // 화면 먼저 반영 (실패하면 DB 값으로 되돌림)
+    setRows(prev => prev.map(r => {
+      const sort = sortById.get(r.id);
+      return sort === undefined ? r : { ...r, image_type: targetType, sort_order: sort };
+    }));
+    setSelectedIds(new Set());
+    try {
+      const results = await Promise.all(changes.map(c =>
+        supabase.from("product_images")
+          .update({ image_type: targetType, sort_order: c.sort })
+          .eq("id", c.row.id)
+      ));
+      const failed = results.find(r => r.error);
+      if (failed?.error) {
+        setError(`순서 저장 실패: ${failed.error.message}`);
+        await fetchImages();
+      }
+      onSaved(productId);
+    } finally {
+      setMoving(false);
+    }
   }
 
   // ── 다운로드 (presigned GET URL 정공법) ──
@@ -460,14 +522,21 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
     e.preventDefault();
     e.dataTransfer.dropEffect = isFile ? "copy" : "move";
     if (dragOverSection !== type) setDragOverSection(type);
+    // 파일 업로드는 항상 맨 뒤에 붙으므로 자리 표시는 카드 이동일 때만
+    const next = isInternal ? findDropTarget(e) : null;
+    setDropTarget(prev => prev?.id === next?.id && prev?.after === next?.after ? prev : next);
+  }
+  function clearDragState() {
+    setDragOverSection(null);
+    setDropTarget(null);
   }
   function onSectionDragLeave(e: React.DragEvent) {
     if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setDragOverSection(null);
+    clearDragState();
   }
   async function onSectionDrop(e: React.DragEvent, targetType: ImageType) {
     e.preventDefault();
-    setDragOverSection(null);
+    clearDragState();
     if (e.dataTransfer.files.length > 0) {
       await uploadFiles(e.dataTransfer.files, targetType);
       return;
@@ -483,18 +552,8 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
       // 옛 format (단일 id 문자열) 호환
       ids = [payload];
     }
-    // 같은 분류로 옮기는 건 의미 없음 → 필터
-    const toMove = ids.filter(id => {
-      const r = rows.find(x => x.id === id);
-      return r && r.image_type !== targetType;
-    });
-    if (toMove.length === 0) return;
-    // 직렬로 처리 (sort_order 순서 보장)
-    for (const id of toMove) {
-      await changeImageType(id, targetType);
-    }
-    // 이동 후 선택 해제 (Google Drive 처럼 작업 끝나면 선택 풀림)
-    setSelectedIds(new Set());
+    if (busy) return;  // 업로드·저장 중에는 순서가 꼬일 수 있어 무시
+    await moveImages(ids, targetType, findDropTarget(e));
   }
   function onCardDragStart(e: React.DragEvent, row: ImageRow) {
     // 끄는 카드가 선택된 상태면 → 선택된 모든 카드 함께 이동
@@ -661,8 +720,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
             <p className="text-xs text-gray-400 text-center py-6">불러오는 중...</p>
           ) : (
             IMAGE_TYPES.map(t => {
-              const section = rows.filter(r => r.image_type === t.code)
-                .sort((a, b) => a.sort_order - b.sort_order);
+              const section = sectionRows(rows, t.code);
               const isDragOver = dragOverSection === t.code;
               return (
                 <section key={t.code}
@@ -677,7 +735,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-sm font-bold text-black flex items-center gap-2">
                       {t.label}
-                      <span className="text-[11px] text-gray-400 font-normal">({section.length}장)</span>
+                      <span className="text-[11px] text-gray-400 font-normal">({section.length}장{section.length > 1 ? " · 끌어서 순서 변경" : ""})</span>
                     </h4>
                     <button onClick={() => triggerFilePicker(t.code)}
                       disabled={uploading}
@@ -697,7 +755,12 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
                         const isSelected = selectedIds.has(row.id);
                         return (
                           <li key={row.id}
-                            draggable
+                            data-image-id={row.id}
+                            draggable={!busy}
+                            onDragEnd={clearDragState}
+                            style={dropTarget?.id === row.id
+                              ? { boxShadow: `${dropTarget.after ? 5 : -5}px 0 0 0 #2563eb` }
+                              : undefined}
                             onDragStart={e => onCardDragStart(e, row)}
                             onClick={() => toggleSelect(row.id)}
                             className={`group relative border rounded-md overflow-hidden cursor-pointer transition-all ${

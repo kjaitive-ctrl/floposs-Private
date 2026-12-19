@@ -40,7 +40,7 @@ async function capImageForCafe24(buf: Buffer): Promise<Buffer> {
 
 interface PushBody { productIds: string[] }
 
-interface DbImage { url: string; sort_order: number | null; is_main: boolean | null; image_type: string | null }
+interface DbImage { url: string; sort_order: number | null; image_type: string | null }
 interface DbProduct extends DetailProduct {
   id: string;
   category: string | null;
@@ -136,7 +136,7 @@ export async function POST(req: NextRequest) {
       country_of_origin, material_composition,
       comment_data, detail_options, cafe24_product_no,
       product_variants(id, consumer_label_color, consumer_label_size, consumer_label_option3, is_active, sort_order),
-      product_images(url, sort_order, is_main, image_type),
+      product_images(url, sort_order, image_type),
       product_measurements(size, measurements),
       product_shoots(model_id, worn_variant_id, models(name, height, weight))
     `)
@@ -163,11 +163,11 @@ export async function POST(req: NextRequest) {
     const p = raw as unknown as DbProduct;
     try {
       // 이미지 없으면 차단
-      const images = (p.product_images ?? []).sort((a, b) => {
-        if (a.is_main && !b.is_main) return -1;
-        if (!a.is_main && b.is_main) return 1;
-        return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-      });
+      // 순서 = 이미지 화면에 보이는 그대로 (상세페이지 → 기타, 각 분류 안은 sort_order).
+      // is_main(처음 올린 이미지)을 앞으로 당기면 화면에서 바꾼 순서가 무시되므로 쓰지 않는다.
+      const images = (p.product_images ?? []).sort((a, b) =>
+        Number(a.image_type === "etc") - Number(b.image_type === "etc")
+        || (a.sort_order ?? 0) - (b.sort_order ?? 0));
       if (images.length === 0) {
         results.push({ id: p.id, ok: false, error: "이미지 없음 — 전송 차단" });
         continue;
