@@ -46,6 +46,9 @@ function parseStampLabel(label: string | null): { base: string; annex: string } 
 
 type FailEntry = { name: string; reason: string };
 
+type StampRow = { id: string; url: string; current: string | null; base: string; annex: string };
+const stampText = (r: StampRow) => (r.annex.trim() ? `${r.base}(${r.annex.trim()})` : r.base);
+
 const IMAGE_TYPES: { code: ImageType; label: string }[] = [
   { code: "thumbnail", label: "썸네일" },
   { code: "detail",    label: "상세페이지" },
@@ -120,10 +123,10 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
   const [copiedId, setCopiedId] = useState<string | null>(null);
   // 색상 라벨 각인 — 상품 variant 의 색상 옵션 목록 + 패널 상태
   const [colorOptions, setColorOptions] = useState<string[]>([]);
-  const [stampOpen, setStampOpen] = useState(false);
-  const [stampBase, setStampBase] = useState("");
-  const [stampAnnex, setStampAnnex] = useState("");
+  // 여러 장 한 번에 — 사진마다 색상·영문. base "" = 각인 안 함
+  const [stampRows, setStampRows] = useState<StampRow[] | null>(null);
   const [stamping, setStamping] = useState(false);
+  const [stampProgress, setStampProgress] = useState<{ done: number; total: number } | null>(null);
   const [stampError, setStampError] = useState<string | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
@@ -448,46 +451,66 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
     }
   }
 
-  // ── 색상 라벨 각인 (선택 1장 전용) ──
+  // ── 색상 라벨 각인 (여러 장 한 번에) ──
+  // 화면 순서대로 줄 세움. 이미 각인한 사진 = 그 글자, 처음인 사진 = 색상 옵션 순서대로(1번째 사진=1번째 색 …),
+  // 색이 모자라면 "각인 안 함". 사장은 틀린 것만 고치면 됨.
   function openStampPanel() {
-    const targets = rows.filter(r => selectedIds.has(r.id));
-    if (targets.length !== 1) return;
-    const { base, annex } = parseStampLabel(targets[0].stamp_label);
-    setStampBase(base && colorOptions.includes(base) ? base : (colorOptions[0] ?? ""));
-    setStampAnnex(annex);
+    const targets = IMAGE_TYPES.flatMap(t => sectionRows(rows, t.code)).filter(r => selectedIds.has(r.id));
+    if (targets.length === 0) return;
+    let next = 0;
+    setStampRows(targets.map(r => {
+      if (r.stamp_label) {
+        const { base, annex } = parseStampLabel(r.stamp_label);
+        return { id: r.id, url: r.url, current: r.stamp_label, base, annex };
+      }
+      return { id: r.id, url: r.url, current: null, base: colorOptions[next++] ?? "", annex: "" };
+    }));
     setStampError(null);
-    setStampOpen(true);
   }
 
   function closeStampPanel() {
-    setStampOpen(false);
+    setStampRows(null);
     setStampError(null);
   }
 
+  function editStampRow(id: string, patch: Partial<StampRow>) {
+    setStampRows(prev => prev && prev.map(r => (r.id === id ? { ...r, ...patch } : r)));
+  }
+
+  // 바뀐 것만 한 장씩 차례로. 실패한 사진은 패널에 남기고 이유를 보여줌
   async function submitStamp() {
-    const targets = rows.filter(r => selectedIds.has(r.id));
-    if (targets.length !== 1 || !stampBase) return;
-    const finalText = stampAnnex.trim() ? `${stampBase}(${stampAnnex.trim()})` : stampBase;
+    if (!stampRows) return;
+    const jobs = stampRows.filter(r => r.base && stampText(r) !== r.current);
+    if (jobs.length === 0) { closeStampPanel(); return; }
     setStamping(true);
     setStampError(null);
-    try {
-      const res = await fetch("/api/products/stamp-image", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_id: targets[0].id, text: finalText }),
-      });
-      const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.error || `각인 실패 (${res.status})`);
-      setStampOpen(false);
+    const failed: { row: StampRow; reason: string }[] = [];
+    for (let i = 0; i < jobs.length; i++) {
+      setStampProgress({ done: i, total: jobs.length });
+      try {
+        const res = await fetch("/api/products/stamp-image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image_id: jobs[i].id, text: stampText(jobs[i]) }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j.error || `각인 실패 (${res.status})`);
+      } catch (e) {
+        failed.push({ row: jobs[i], reason: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    setStampProgress(null);
+    setStamping(false);
+    await fetchImages();
+    onSaved(productId);
+    if (failed.length === 0) {
+      closeStampPanel();
       // 각인 완료 후 선택 해제 — 마우스로 일일이 풀고 다음 이미지 재선택할 필요 없게.
       setSelectedIds(new Set());
-      await fetchImages();
-      onSaved(productId);
-    } catch (e) {
-      setStampError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setStamping(false);
+      return;
     }
+    setStampRows(failed.map(f => f.row));
+    setStampError(`${jobs.length}장 중 ${failed.length}장 실패 — ${failed[0].reason}. 남은 사진은 다시 누르면 재시도합니다.`);
   }
 
   async function copyOneUrl(row: ImageRow) {
@@ -616,12 +639,12 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
               {deleting && <span className="text-[11px] text-gray-600">삭제 중...</span>}
             </div>
             <div className="flex gap-2">
-              {selectedCount === 1 && (
+              {(
                 <button onClick={openStampPanel}
-                  disabled={downloading || deleting || colorOptions.length === 0}
+                  disabled={downloading || deleting || stamping || colorOptions.length === 0}
                   title={colorOptions.length === 0 ? "상품에 색상 옵션이 없습니다" : undefined}
                   className="text-xs px-3 py-1.5 bg-white border border-gray-300 text-gray-700 rounded hover:bg-gray-50 disabled:opacity-50">
-                  🏷 색상 각인
+                  🏷 색상 각인{selectedCount > 1 ? ` (${selectedCount})` : ""}
                 </button>
               )}
               <button onClick={downloadSelected}
@@ -673,37 +696,56 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
           </div>
         )}
 
-        {stampOpen && (
-          <div className="px-6 py-3 border-b border-gray-100 bg-amber-50/50 flex items-end gap-3 flex-wrap">
-            <div>
-              <label className="block text-[11px] text-gray-500 mb-1">색상 옵션</label>
-              <select value={stampBase} onChange={e => setStampBase(e.target.value)}
-                className="text-xs border border-gray-300 rounded px-2 py-1.5 bg-white min-w-[110px]">
-                {colorOptions.map(c => <option key={c} value={c}>{c}</option>)}
-              </select>
+        {stampRows && (
+          <div className="px-6 py-3 border-b border-gray-100 bg-amber-50/50 space-y-1.5">
+            <div className="flex items-center gap-3 text-[11px] text-gray-500">
+              <span className="w-10 shrink-0" />
+              <span className="w-[130px]">색상 옵션</span>
+              <span className="w-[110px]">영문 보조 (선택)</span>
+              <span>미리보기</span>
             </div>
-            <div>
-              <label className="block text-[11px] text-gray-500 mb-1">영문 보조 (선택)</label>
-              <input value={stampAnnex} onChange={e => setStampAnnex(e.target.value)}
-                placeholder="예: ivory"
-                className="text-xs border border-gray-300 rounded px-2 py-1.5 w-[120px]" />
-            </div>
-            <div className="text-xs text-gray-600 pb-1.5">
-              미리보기: <span className="font-bold text-black">
-                {stampAnnex.trim() ? `${stampBase}(${stampAnnex.trim()})` : stampBase}
+            {stampRows.map(r => (
+              <div key={r.id} className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={r.current ? `${r.url}?stamp=${encodeURIComponent(r.current)}` : r.url} alt=""
+                  className="w-10 h-10 object-cover rounded border border-gray-200 bg-white shrink-0" />
+                <select value={r.base} onChange={e => editStampRow(r.id, { base: e.target.value })} disabled={stamping}
+                  aria-label="색상 옵션"
+                  className="text-xs border border-gray-300 rounded px-2 py-1.5 bg-white w-[130px]">
+                  {colorOptions.map(c => <option key={c} value={c}>{c}</option>)}
+                  {r.base && !colorOptions.includes(r.base) && <option value={r.base}>{r.base}</option>}
+                  <option value="">각인 안 함</option>
+                </select>
+                <input value={r.annex} onChange={e => editStampRow(r.id, { annex: e.target.value })} disabled={stamping || !r.base}
+                  placeholder="예: ivory" aria-label="영문 보조"
+                  className="text-xs border border-gray-300 rounded px-2 py-1.5 w-[110px] disabled:bg-gray-50" />
+                <span className="text-xs min-w-0 truncate">
+                  {!r.base
+                    ? <span className="text-gray-400">각인 안 함</span>
+                    : <span className="font-bold text-black">{stampText(r)}</span>}
+                  {r.base && stampText(r) === r.current && <span className="ml-1.5 text-gray-400">(그대로)</span>}
+                </span>
+              </div>
+            ))}
+            <div className="flex items-center gap-2 pt-1">
+              <span className="text-xs text-gray-600 flex-1">
+                {stampProgress ? `${stampProgress.done + 1}/${stampProgress.total} 각인 중...` : ""}
               </span>
-            </div>
-            <div className="flex gap-2 ml-auto pb-0.5">
               <button onClick={closeStampPanel} disabled={stamping}
                 className="text-xs px-3 py-1.5 border border-gray-300 rounded text-gray-700 hover:bg-white disabled:opacity-50">
                 취소
               </button>
-              <button onClick={submitStamp} disabled={stamping || !stampBase}
-                className="text-xs px-3 py-1.5 bg-black text-white rounded hover:bg-gray-800 disabled:bg-gray-400">
-                {stamping ? "각인 중..." : "각인"}
-              </button>
+              {(() => {
+                const n = stampRows.filter(r => r.base && stampText(r) !== r.current).length;
+                return (
+                  <button onClick={submitStamp} disabled={stamping || n === 0}
+                    className="text-xs px-3 py-1.5 bg-black text-white rounded hover:bg-gray-800 disabled:bg-gray-400">
+                    {stamping ? "각인 중..." : `각인 (${n}장)`}
+                  </button>
+                );
+              })()}
             </div>
-            {stampError && <div className="w-full text-[11px] text-red-600">{stampError}</div>}
+            {stampError && <div className="text-[11px] text-red-600">{stampError}</div>}
           </div>
         )}
 
