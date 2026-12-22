@@ -36,8 +36,10 @@ export async function loadRoutines(tenantId: string): Promise<{ templates: Routi
   return { templates: (t.data ?? []) as RoutineTemplate[], steps };
 }
 
-export async function startRoutine(templateId: string, color: string): Promise<Err> {
-  const { error } = await supabase.rpc("schedule_start_routine", { p_template: templateId, p_color: color });
+// parentId = 소속 프로젝트(마이그 289). null 이면 289 전 RPC 와 같은 인자로 부름
+export async function startRoutine(templateId: string, color: string, parentId: string | null): Promise<Err> {
+  const { error } = await supabase.rpc("schedule_start_routine",
+    parentId ? { p_template: templateId, p_color: color, p_parent: parentId } : { p_template: templateId, p_color: color });
   return error?.message ?? null;
 }
 

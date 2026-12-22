@@ -13,6 +13,8 @@
 // 기간으로 신규 등록 = 하루짜리 일정 N건(날짜별 완료 체크). 옛 기간 막대는 수정 모드 [날짜별로 나누기].
 // 휴무일 = 날짜 헤더 체크박스로 그 날만 지정 → 헤더+칸 전체 음영(OFF_BG).
 // 루틴(촬영1·촬영2, 마이그 288) = 단계가 있는 프로젝트. 패널(RoutinePanel)의 단계를 끌거나 눌러서 날짜에 넣음.
+// 루틴 프로젝트는 일반 프로젝트에 소속될 수 있음(마이그 289) → 달력에서 소속 프로젝트 바로 아래 "ㄴ 촬영1" 줄.
+// 소속 프로젝트를 삭제하면 소속 루틴도 같이 숨김(visibleProjects), 복원하면 다시 보임.
 // 루틴 줄은 일정이 있는 주에만 나옴 — 맞물린 촬영끼리 줄·색으로 구분하면서 달력이 안 길어지게. 단계 일정은 다른 줄로 못 옮김.
 // 지난 주는 기본 접힘(지난 달을 볼 때는 전부 펼침). 칸 맨 아래 빈 줄 = 꽉 찬 칸에서도 클릭/끌기 시작 가능.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -20,7 +22,7 @@ import { styles } from "@/common/styles";
 import {
   isoDate, loadEvents, addDailyEvents, deleteEvent, toggleEventDone, updateEvent,
   loadOffDays, setOffDay,
-  loadProjects, addProject, updateProject,
+  loadProjects, addProject, updateProject, visibleProjects,
   type ScheduleEvent, type ScheduleProject,
 } from "@/lib/routines";
 import {
@@ -241,9 +243,12 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     });
   }, [reloadProjects]);
 
-  const plainProjects = projects.filter((p) => !p.template_id);
-  const routineProjects = projects.filter((p) => p.template_id);
-  const activeIds = new Set(projects.map((p) => p.id));
+  const shownProjects = visibleProjects(projects);
+  const plainProjects = shownProjects.filter((p) => !p.template_id);
+  const routineProjects = shownProjects.filter((p) => p.template_id);
+  const activeIds = new Set(shownProjects.map((p) => p.id));
+  const parentEnabled = projects.some((p) => p.parent_id !== undefined); // 289 적용 후에만 칸이 있음
+  const childrenOf = (id: string) => routineProjects.filter((r) => r.parent_id === id);
   const formProjectValid = form.projectId === UNASSIGNED || activeIds.has(form.projectId);
 
   function prevMonth() { if (m === 0) { setY(y - 1); setM(11); } else setM(m - 1); }
@@ -276,13 +281,18 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
   // ── 행 구성: (미분류: 이 화면 범위에 미분류 일정 있을 때만, 맨 위) + 활성 프로젝트 전부 ──
   // 삭제(보관)된 프로젝트의 일정은 숨김(데이터는 보존).
   const unassignedEvents = shown.filter((e) => !e.project_id);
-  const rows: { key: string; label: string; dot: string; chip?: string; events: ScheduleEvent[] }[] = [
+  const rows: { key: string; label: string; dot: string; chip?: string; child?: boolean; events: ScheduleEvent[] }[] = [
     ...(unassignedEvents.length > 0 || drag?.kind === "move"
       ? [{ key: UNASSIGNED, label: "(미분류)", dot: "bg-gray-300", events: unassignedEvents }]
       : []),
-    ...[...plainProjects, ...routineProjects].map((p) => ({
+    // 일반 프로젝트 → 바로 아래 소속 루틴 → 맨 끝에 소속 없는 루틴
+    ...[
+      ...plainProjects.flatMap((p) => [p, ...childrenOf(p.id)]),
+      ...routineProjects.filter((r) => !r.parent_id || !plainProjects.some((p) => p.id === r.parent_id)),
+    ].map((p) => ({
       key: p.id, label: p.name, dot: colorOf(p.color).dot,
       chip: p.template_id ? colorOf(p.color).chip : undefined, // 있으면 루틴 줄
+      child: !!p.parent_id,
       events: shown.filter((e) => e.project_id === p.id),
     })),
   ];
@@ -483,10 +493,15 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     setRoutineErr(await updateStep(s.id, { is_done: isDone }));
     await Promise.all([reloadEvents(), reloadRoutines()]);
   }
-  async function startFrom(t: RoutineTemplate) {
+  async function startFrom(t: RoutineTemplate, parentId: string | null) {
     const open = routineProjects.filter((p) => routines?.steps.some((s) => s.project_id === p.id && !s.is_done));
-    setRoutineErr(await startRoutine(t.id, pickRoutineColor(open.map((p) => p.color))));
+    setRoutineErr(await startRoutine(t.id, pickRoutineColor(open.map((p) => p.color)), parentEnabled ? parentId : null));
     await reloadAll();
+  }
+  async function setParent(p: ScheduleProject, parentId: string | null) {
+    setProjects((prev) => prev.map((x) => (x.id === p.id ? { ...x, parent_id: parentId } : x))); // optimistic
+    const err = await updateProject(p.id, { parent_id: parentId });
+    if (err) { setRoutineErr(err); reloadProjects(); }
   }
   useEffect(() => {
     if (!placing) return;
@@ -529,11 +544,14 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
     const changed = next
       .map((p, i) => ({ p, i: i + 1 }))
       .filter(({ p, i }) => p.sort_order !== i);
-    setProjects([...next.map((p, i) => ({ ...p, sort_order: i + 1 })), ...routineProjects]); // optimistic
+    const order = new Map(next.map((p, i) => [p.id, i + 1]));
+    setProjects((prev) => prev.map((p) => (order.has(p.id) ? { ...p, sort_order: order.get(p.id)! } : p))); // optimistic
     await Promise.all(changed.map(({ p, i }) => updateProject(p.id, { sort_order: i })));
   }
   async function removeProject(p: ScheduleProject) {
-    if (!(await askConfirm(`'${p.name}' 프로젝트를 삭제할까요?\n등록된 일정은 지워지지 않고 '삭제된 프로젝트'에서 복원할 수 있습니다.`))) return;
+    const kids = childrenOf(p.id).map((k) => k.name);
+    const kidLine = kids.length > 0 ? `\n소속된 ${kids.join(", ")}도 같이 숨겨지고, 복원하면 같이 돌아옵니다.` : "";
+    if (!(await askConfirm(`'${p.name}' 프로젝트를 삭제할까요?\n등록된 일정은 지워지지 않고 '삭제된 프로젝트'에서 복원할 수 있습니다.${kidLine}`))) return;
     setProjects((prev) => prev.filter((x) => x.id !== p.id)); // optimistic
     if (form.projectId === p.id) setForm((f) => ({ ...f, projectId: UNASSIGNED }));
     await updateProject(p.id, { is_active: false });
@@ -602,6 +620,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
 
   const routinePanel = routines && (
     <RoutinePanel tenantId={tenantId} todayIso={todayIso} templates={routines.templates} projects={routineProjects} steps={routines.steps}
+      parents={parentEnabled ? plainProjects : null} onSetParent={setParent}
       placingId={placing?.id ?? null} dropActive={!!drag?.overPanel}
       onStart={startFrom} onStepPointerDown={(ev, s) => beginDrag(ev, "place", "", "", null, s)} onToggleDone={toggleStep}
       onRename={async (p, name) => {
@@ -651,7 +670,7 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
               disabled={!!formSaved?.step_id}
               onChange={(e) => setForm({ ...form, projectId: e.target.value })}
               className={`${smallInput} w-auto max-w-[9rem]`}>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {shownProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               <option value={UNASSIGNED}>(미분류)</option>
             </select>
             <input ref={titleRef} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -745,7 +764,8 @@ export default function ProjectSchedule({ tenantId, side }: { tenantId: string; 
                     if (row.chip && maxLanes === 0) return null; // 루틴 줄은 일정 있는 주에만
                     return (
                       <div key={row.key} className="grid border-b border-gray-50 last:border-b-0" style={GRID_COLS}>
-                        <div className="sticky left-0 bg-white z-10 flex items-start gap-1.5 px-2 py-1.5 text-xs border-r border-gray-100">
+                        <div className={"sticky left-0 bg-white z-10 flex items-start gap-1 py-1.5 pr-2 text-xs border-r border-gray-100 " + (row.child ? "pl-3" : "pl-2")}>
+                          {row.child && <span className="mt-0.5 text-gray-400 shrink-0">ㄴ</span>}
                           {row.chip ? (
                             <span className={`px-1.5 py-0.5 rounded font-bold truncate ${row.chip}`} title={row.label}>{row.label}</span>
                           ) : (

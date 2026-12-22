@@ -47,6 +47,13 @@ export interface ScheduleProject {
   memo: string | null;
   is_active: boolean;
   template_id?: string | null; // 마이그 288. 루틴 틀로 만든 프로젝트(촬영1 …)
+  parent_id?: string | null;   // 마이그 289. 소속 프로젝트(언타일 ㄴ 촬영1). 289 적용 전엔 칸 자체가 없음(undefined)
+}
+
+// 소속 프로젝트가 삭제(보관)된 프로젝트는 같이 숨김 — 소속을 복원하면 다시 보임
+export function visibleProjects(active: ScheduleProject[]): ScheduleProject[] {
+  const ids = new Set(active.map((p) => p.id));
+  return active.filter((p) => !p.parent_id || ids.has(p.parent_id));
 }
 
 // ── 루틴 ──────────────────────────────
@@ -144,7 +151,8 @@ export async function addProject(tenantId: string, name: string, color: string, 
 }
 export async function updateProject(
   id: string,
-  patch: Partial<Pick<ScheduleProject, "name" | "color" | "sort_order" | "start_date" | "end_date" | "memo" | "is_active">>
-): Promise<void> {
-  await supabase.from("schedule_projects").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  patch: Partial<Pick<ScheduleProject, "name" | "color" | "sort_order" | "start_date" | "end_date" | "memo" | "is_active" | "parent_id">>
+): Promise<string | null> {
+  const { error } = await supabase.from("schedule_projects").update({ ...patch, updated_at: new Date().toISOString() }).eq("id", id);
+  return error?.message ?? null;
 }

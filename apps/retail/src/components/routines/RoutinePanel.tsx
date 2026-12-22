@@ -4,7 +4,8 @@
 // 단계 칸을 달력으로 끌면 그 날짜로(끌기 처리는 ProjectSchedule), 칸을 누르면 "날짜 고르기" → 달력 날짜 누르기(휴대폰).
 // 달력 막대를 이 패널로 끌어오면 날짜만 빠짐(data-routine-panel).
 // 틀 고치기는 앞으로 만들 루틴에만 적용 — 진행 중인 건 [단계 편집]에서 따로.
-import { useState, type PointerEvent as RPointerEvent } from "react";
+// 소속(마이그 289): 시작 버튼 옆에서 고르고(마지막 선택 기억), 카드는 소속 프로젝트별로 묶어 보임. 바꾸기는 [단계 편집].
+import { useState, type PointerEvent as RPointerEvent, type ReactNode } from "react";
 import { styles } from "@/common/styles";
 import { colorOf } from "@/components/routines/projectColors";
 import type { ScheduleProject } from "@/lib/routines";
@@ -18,10 +19,12 @@ interface Props {
   todayIso: string;
   templates: RoutineTemplate[];
   projects: ScheduleProject[]; // 루틴으로 만든 것만
+  parents: ScheduleProject[] | null; // 소속으로 고를 수 있는 일반 프로젝트. null = 289 적용 전(소속 기능 숨김)
+  onSetParent: (p: ScheduleProject, parentId: string | null) => void;
   steps: RoutineStep[];
   placingId: string | null;
   dropActive: boolean; // 달력 막대를 패널 위로 끌고 있음
-  onStart: (t: RoutineTemplate) => Promise<void>;
+  onStart: (t: RoutineTemplate, parentId: string | null) => Promise<void>;
   onStepPointerDown: (ev: RPointerEvent, s: RoutineStep) => void;
   onToggleDone: (s: RoutineStep) => void;
   onRename: (p: ScheduleProject, name: string) => void;
@@ -33,6 +36,7 @@ interface Props {
 }
 
 const md = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+const PARENT_KEY = "schedule.routineParent"; // 마지막에 고른 소속 ("" = 소속 없음)
 const splitSteps = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
 export default function RoutinePanel(props: Props) {
@@ -44,6 +48,24 @@ export default function RoutinePanel(props: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; text: string } | null>(null);
   const [newStep, setNewStep] = useState("");
+  const [savedParent, setSavedParent] = useState<string | null>(() =>
+    typeof window === "undefined" ? null : window.localStorage.getItem(PARENT_KEY));
+  const parents = props.parents;
+  // 고른 적 없으면 첫 프로젝트, 고른 프로젝트가 지워졌으면 소속 없음
+  const startParent = !parents ? null
+    : savedParent === null ? parents[0]?.id ?? null
+    : parents.some((x) => x.id === savedParent) ? savedParent : null;
+  function chooseParent(id: string) {
+    setSavedParent(id);
+    window.localStorage.setItem(PARENT_KEY, id);
+  }
+  const parentSelect = (value: string | null, onChange: (id: string) => void, label: string) => parents && (
+    <select value={value ?? ""} onChange={(e) => onChange(e.target.value)} aria-label={label}
+      className={`${styles.inputMd} px-1.5 py-1 text-xs w-auto max-w-[8rem]`}>
+      {parents.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+      <option value="">(소속 없음)</option>
+    </select>
+  );
 
   const stepsOf = (id: string) => steps.filter((s) => s.project_id === id);
   const isFinished = (p: ScheduleProject) => { const ss = stepsOf(p.id); return ss.length > 0 && ss.every((s) => s.is_done); };
@@ -61,7 +83,7 @@ export default function RoutinePanel(props: Props) {
   async function start(t: RoutineTemplate) {
     if (starting) return;
     setStarting(true);
-    await props.onStart(t);
+    await props.onStart(t, startParent);
     setStarting(false);
   }
   async function submitTemplate() {
@@ -130,6 +152,11 @@ export default function RoutinePanel(props: Props) {
 
         {editing ? (
           <div className="mt-2 space-y-1">
+            {parents && (
+              <div className="flex items-center gap-1.5 text-xs text-gray-500 pb-1">
+                소속 {parentSelect(p.parent_id ?? null, (id) => props.onSetParent(p, id || null), "소속 프로젝트")}
+              </div>
+            )}
             {ss.map((s, i) => (
               <div key={s.id} className="flex items-center gap-1">
                 <input defaultValue={s.title} aria-label="단계 이름"
@@ -179,10 +206,28 @@ export default function RoutinePanel(props: Props) {
     );
   }
 
+  // 소속 프로젝트별로 묶기 (소속 기능 전이면 그냥 나열)
+  function grouped(list: ScheduleProject[]): ReactNode {
+    if (!parents) return list.map(card);
+    const groups = [
+      ...parents.map((x) => ({ key: x.id, name: x.name, dot: colorOf(x.color).dot, items: list.filter((r) => r.parent_id === x.id) })),
+      { key: "", name: "소속 없음", dot: "bg-gray-300", items: list.filter((r) => !r.parent_id || !parents.some((x) => x.id === r.parent_id)) },
+    ].filter((g) => g.items.length > 0);
+    return groups.map((g) => (
+      <div key={g.key} className="space-y-1.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-600">
+          <span className={`w-2 h-2 rounded-full ${g.dot}`} />{g.name}
+        </div>
+        <div className="pl-3 border-l-2 border-gray-100 space-y-1.5">{g.items.map(card)}</div>
+      </div>
+    ));
+  }
+
   return (
     <div data-routine-panel className={"bg-white border rounded-xl p-3 space-y-2 " + (dropActive ? "border-sky-400 bg-sky-50" : "border-gray-200")}>
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-xs font-semibold text-gray-500 mr-1">루틴</span>
+        {parents && templates.length > 0 && parentSelect(startParent, chooseParent, "새 루틴 소속")}
         {templates.map((t) => (
           <button key={t.id} onClick={() => start(t)} disabled={starting} title={t.steps.join(" - ")} className={styles.btnSmall}>+ {t.name} 시작</button>
         ))}
@@ -222,14 +267,14 @@ export default function RoutinePanel(props: Props) {
         </div>
       )}
 
-      {running.map(card)}
+      {grouped(running)}
       {running.length === 0 && templates.length > 0 && (
         <div className="text-xs text-gray-500 py-2 text-center">진행 중인 루틴이 없어요. 위 버튼으로 시작하세요.</div>
       )}
       {finished.length > 0 && (
         <button onClick={() => setShowDone(!showDone)} className={link}>완료된 루틴 ({finished.length}) {showDone ? "▴" : "▾"}</button>
       )}
-      {showDone && finished.map(card)}
+      {showDone && grouped(finished)}
     </div>
   );
 }
