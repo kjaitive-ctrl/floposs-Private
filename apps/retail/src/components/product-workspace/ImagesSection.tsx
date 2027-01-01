@@ -11,7 +11,7 @@ import { sanitizeFilename } from "@/lib/format";
 //   - 드래그앤드롭 (외부 파일 + 내부 카드 분류 이동) + 섹션별 [+] 백업 버튼.
 //   - 사이즈 카드 하단 항상 표시. 호버 시 ✕ 삭제.
 //   - Google Drive 식 선택: 카드 클릭 = 선택 토글. 선택 시 상단 액션바 (다운로드 / URL복사).
-//   - 업로드 순차 (원본 보존) + 진행률 디테일 (5/40, 현재 파일명, %) + 실패 skip.
+//   - 업로드 순차·대기줄 (원본 보존) + 진행률 디테일 (5/40, 현재 파일명, %) + 멈추면 자동 재시도, 그래도 실패면 skip.
 //   - 순서 = 카드를 끌어서 변경 (sort_order). 카페24 전송·썸네일 GIF 도 이 순서를 따름. 대표(is_main) UI 없음.
 //   - 업로드 등 진행 중에는 onBusyChange 로 알려 작업 창이 닫히거나 상품이 바뀌지 않게 함.
 
@@ -45,6 +45,25 @@ function parseStampLabel(label: string | null): { base: string; annex: string } 
 }
 
 type FailEntry = { name: string; reason: string };
+
+type UploadJob = { file: File; type: ImageType };
+const UPLOAD_TRIES = 3;
+const STALL_MS = 30_000;   // 전송이 이 시간 동안 한 바이트도 안 나가면 끊고 다시 시도 (느린 회선은 안 끊음)
+const REQUEST_MS = 20_000; // 서명·DB 기록 응답 대기
+
+// 다시 해도 결과가 같은 실패 (용량 한도, 권한, 형식) — 재시도 안 함
+class FatalUploadError extends Error {}
+
+async function withRetry<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (e) {
+      if (e instanceof FatalUploadError || attempt >= UPLOAD_TRIES) throw e;
+      await new Promise(r => setTimeout(r, attempt * 1000));
+    }
+  }
+}
 
 type StampRow = { id: string; url: string; current: string | null; base: string; annex: string };
 const stampText = (r: StampRow) => (r.annex.trim() ? `${r.base}(${r.annex.trim()})` : r.base);
@@ -131,20 +150,32 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
 
   const fileRef = useRef<HTMLInputElement>(null);
   const pendingTypeRef = useRef<ImageType>("thumbnail");
+  // 업로드 대기줄 — 올리는 중에 또 놓은 파일은 여기 뒤에 붙어 차례로 올라감
+  const uploadQueueRef = useRef<UploadJob[]>([]);
+  const uploadRunningRef = useRef(false);
 
   const busy = uploading || downloading || deleting || stamping || moving;
   useEffect(() => { onBusyChange(busy); }, [busy, onBusyChange]);
 
+  // 업로드 중 새로고침·탭 닫기 = 남은 사진이 안 올라감 → 브라우저 경고
+  useEffect(() => {
+    if (!uploading) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [uploading]);
+
   const fetchImages = useCallback(async () => {
     setLoading(true);
-    const { data } = await supabase
+    const { data, error: loadError } = await supabase
       .from("product_images")
       .select("id, url, file_size, mime_type, image_type, sort_order, is_main, created_at, stamp_label")
       .eq("product_id", productId)
       .order("image_type", { ascending: true })
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true });
-    setRows((data ?? []) as ImageRow[]);
+    if (loadError) setError(`목록 불러오기 실패: ${loadError.message}`);
+    else setRows((data ?? []) as ImageRow[]);
     setLoading(false);
   }, [productId]);
 
@@ -177,9 +208,15 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
   function putWithProgress(url: string, file: File, onPct: (pct: number) => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      let timer: ReturnType<typeof setTimeout>;
+      const watch = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => xhr.abort(), STALL_MS);
+      };
       xhr.open("PUT", url);
       xhr.setRequestHeader("Content-Type", file.type);
       xhr.upload.onprogress = (e) => {
+        watch();
         if (e.lengthComputable) onPct(Math.round((e.loaded / e.total) * 100));
       };
       xhr.onload = () => {
@@ -187,86 +224,117 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
         else reject(new Error(`R2 PUT 실패 (${xhr.status})`));
       };
       xhr.onerror = () => reject(new Error("R2 네트워크 에러"));
+      xhr.onabort = () => reject(new Error("전송이 멈춤"));
+      xhr.onloadend = () => clearTimeout(timer);
+      watch();
       xhr.send(file);
     });
   }
 
-  // 업로드 — 외부 파일 (input change 또는 drop) → 지정 분류로 박제. 순차 처리.
+  async function signUpload(file: File): Promise<{ upload_url: string; public_url: string }> {
+    const signRes = await fetch("/api/r2/sign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ product_id: productId, mime: file.type, file_size: file.size }),
+      signal: AbortSignal.timeout(REQUEST_MS),
+    });
+    if (signRes.ok) return await signRes.json();
+
+    const j = await signRes.json().catch(() => ({}));
+    // 한도 초과 (403 with quota) — 사용자에게 명확 안내
+    if (signRes.status === 403 && j.quota) {
+      const q = j.quota as { usage_bytes?: number; quota_bytes?: number; remaining_bytes?: number };
+      const used = formatBytes(q.usage_bytes ?? 0);
+      const total = formatBytes(q.quota_bytes ?? 0);
+      const remain = formatBytes(q.remaining_bytes ?? 0);
+      throw new FatalUploadError(`용량 한도 초과 — 사용 ${used} / 한도 ${total} (남은 ${remain}). 플랜 업그레이드가 필요합니다.`);
+    }
+    const message = j.error || `sign 실패 (${signRes.status})`;
+    throw [400, 403, 404].includes(signRes.status) ? new FatalUploadError(message) : new Error(message);
+  }
+
+  async function uploadOne({ file, type }: UploadJob, sortOrder: number, isMain: boolean) {
+    // 재시도마다 서명부터 새로 (서명 URL 은 5분이면 만료)
+    const publicUrl = await withRetry(async () => {
+      setProgress(p => ({ ...p, pct: 0 }));
+      const { upload_url, public_url } = await signUpload(file);
+      await putWithProgress(upload_url, file, pct => setProgress(p => ({ ...p, pct })));
+      return public_url;
+    });
+
+    // id 를 미리 정해둠 — 저장은 됐는데 응답만 끊긴 경우 재시도해도 같은 사진이 두 줄 생기지 않음
+    const id = crypto.randomUUID();
+    await withRetry(async () => {
+      const { error: insertError } = await supabase.from("product_images").insert({
+        id,
+        product_id: productId,
+        url: publicUrl,
+        file_size: file.size,
+        mime_type: file.type,
+        image_type: type,
+        sort_order: sortOrder,
+        is_main: isMain,
+      }).abortSignal(AbortSignal.timeout(REQUEST_MS));
+      if (insertError && !(insertError.code === "23505" && insertError.message.includes("pkey"))) {
+        throw new Error(`DB 저장 실패: ${insertError.message}`);
+      }
+    });
+  }
+
+  // 업로드 — 외부 파일 (input change 또는 drop) → 지정 분류로 저장. 한 장씩 순차 처리.
+  // 이미 올리는 중이면 대기줄에만 넣음: 따로 돌리면 먼저 끝난 쪽이 진행률·잠금을 풀어 중간에 멈춘 것처럼 보임.
   async function uploadFiles(files: FileList | File[], targetType: ImageType) {
-    if (!files || files.length === 0) return;
     // 드래그앤드롭/브라우저 파일선택 순서는 OS/브라우저마다 제각각이라 파일명 자연정렬로 고정
     // (1, 2, 10 처럼 숫자를 문자열이 아닌 숫자로 비교 — "10" 이 "2" 보다 앞으로 밀리는 것 방지).
-    const fileList = Array.from(files)
+    const jobs = Array.from(files)
       .filter(f => f.type.startsWith("image/"))
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
-    if (fileList.length === 0) return;
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }))
+      .map(file => ({ file, type: targetType }));
+    if (jobs.length === 0) return;
 
+    uploadQueueRef.current.push(...jobs);
+    if (uploadRunningRef.current) {
+      setProgress(p => ({ ...p, total: p.total + jobs.length }));
+      return;
+    }
+
+    uploadRunningRef.current = true;
     setError(null);
     setFails([]);
     setUploading(true);
-    setProgress({ done: 0, total: fileList.length, current: "", pct: 0 });
+    setProgress({ done: 0, total: jobs.length, current: "", pct: 0 });
 
-    const sameTypeRows = rows.filter(r => r.image_type === targetType);
-    let nextSort = sameTypeRows.length > 0
-      ? Math.max(...sameTypeRows.map(r => r.sort_order)) + 1
-      : 0;
+    const nextSort = new Map(IMAGE_TYPES.map(t => [
+      t.code,
+      Math.max(-1, ...rows.filter(r => r.image_type === t.code).map(r => r.sort_order)) + 1,
+    ]));
     let hadAny = rows.length > 0;
-    const localFails: FailEntry[] = [];
 
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i];
-      setProgress({ done: i, total: fileList.length, current: file.name, pct: 0 });
-      try {
-        const signRes = await fetch("/api/r2/sign", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product_id: productId, mime: file.type, file_size: file.size }),
-        });
-        if (!signRes.ok) {
-          const j = await signRes.json().catch(() => ({}));
-          // 한도 초과 (403 with quota) — 사용자에게 명확 안내
-          if (signRes.status === 403 && j.quota) {
-            const q = j.quota as { usage_bytes?: number; quota_bytes?: number; remaining_bytes?: number };
-            const used = formatBytes(q.usage_bytes ?? 0);
-            const total = formatBytes(q.quota_bytes ?? 0);
-            const remain = formatBytes(q.remaining_bytes ?? 0);
-            throw new Error(`용량 한도 초과 — 사용 ${used} / 한도 ${total} (남은 ${remain}). 플랜 업그레이드가 필요합니다.`);
+    try {
+      // 목록을 새로 읽는 사이에 또 들어온 파일까지 비워질 때까지 반복
+      while (uploadQueueRef.current.length > 0) {
+        let job: UploadJob | undefined;
+        while ((job = uploadQueueRef.current.shift())) {
+          const { file, type } = job;
+          setProgress(p => ({ ...p, current: file.name, pct: 0 }));
+          const sortOrder = nextSort.get(type) ?? 0;
+          try {
+            await uploadOne(job, sortOrder, !hadAny);
+            nextSort.set(type, sortOrder + 1);
+            hadAny = true;  // 첫 장 이후로는 자동 is_main 안 줌
+          } catch (e) {
+            // 1개 실패해도 나머지 계속
+            const reason = e instanceof Error ? e.message : String(e);
+            setFails(prev => [...prev, { name: file.name, reason }]);
           }
-          throw new Error(j.error || `sign 실패 (${signRes.status})`);
+          setProgress(p => ({ ...p, done: p.done + 1, current: "" }));
         }
-        const { upload_url, public_url } = await signRes.json() as { upload_url: string; public_url: string };
-
-        // R2 PUT — XHR 로 진행률
-        await putWithProgress(upload_url, file, (pct) => {
-          setProgress(p => ({ ...p, pct }));
-        });
-
-        const isFirstEver = !hadAny;
-        const { error: insertError } = await supabase.from("product_images").insert({
-          product_id: productId,
-          url: public_url,
-          file_size: file.size,
-          mime_type: file.type,
-          image_type: targetType,
-          sort_order: nextSort,
-          is_main: isFirstEver,
-        });
-        if (insertError) throw new Error(`DB 박제 실패: ${insertError.message}`);
-
-        nextSort += 1;
-        hadAny = true;  // 첫 장 이후로는 자동 is_main 안 줌
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e);
-        localFails.push({ name: file.name, reason });
-        setFails([...localFails]);
-        // 1개 실패해도 나머지 계속 (continue)
+        await fetchImages();
       }
+    } finally {
+      uploadRunningRef.current = false;
+      setUploading(false);
     }
-
-    setProgress({ done: fileList.length, total: fileList.length, current: "", pct: 100 });
-    setUploading(false);
-    if (fileRef.current) fileRef.current.value = "";
-    await fetchImages();
     onSaved(productId);
   }
 
@@ -618,6 +686,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
   }
   function onFileInputChange(e: React.ChangeEvent<HTMLInputElement>) {
     if (e.target.files) uploadFiles(e.target.files, pendingTypeRef.current);
+    e.target.value = "";  // 같은 파일을 다시 골라도 동작하게 (파일 목록은 위에서 이미 복사됨)
   }
 
   const totalBytes = rows.reduce((sum, r) => sum + (r.file_size ?? 0), 0);
@@ -667,7 +736,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
               {uploading && (
                 <div className="mt-1 space-y-0.5">
                   <div className="text-gray-700 font-medium">
-                    [{progress.done + (progress.pct === 100 ? 0 : (progress.current ? 1 : 0))}/{progress.total}] 업로드 중
+                    [{progress.done + (progress.current ? 1 : 0)}/{progress.total}] 업로드 중
                   </div>
                   <div className="text-gray-500 truncate" title={progress.current}>
                     {progress.current}
@@ -684,7 +753,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
                   <ul className="mt-0.5 text-[10px] leading-tight">
                     {fails.slice(0, 3).map((f, i) => (
                       <li key={i} className="truncate" title={`${f.name}: ${f.reason}`}>
-                        · {f.name}
+                        · {f.name} — {f.reason}
                       </li>
                     ))}
                     {fails.length > 3 && <li>· 외 {fails.length - 3}건</li>}
@@ -753,7 +822,6 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
           type="file"
           accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
           multiple
-          disabled={uploading}
           onChange={onFileInputChange}
           className="hidden" />
 
@@ -780,8 +848,7 @@ export default function ImagesSection({ productId, productName, onBusyChange, on
                       <span className="text-[11px] text-gray-400 font-normal">({section.length}장{section.length > 1 ? " · 끌어서 순서 변경" : ""})</span>
                     </h4>
                     <button onClick={() => triggerFilePicker(t.code)}
-                      disabled={uploading}
-                      className="text-[11px] px-2 py-0.5 border border-gray-300 rounded text-gray-700 hover:bg-white disabled:opacity-50">
+                      className="text-[11px] px-2 py-0.5 border border-gray-300 rounded text-gray-700 hover:bg-white">
                       + 추가
                     </button>
                   </div>
